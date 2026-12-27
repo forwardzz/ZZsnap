@@ -47,6 +47,52 @@ public sealed class AppSettings
     public bool LaunchAtStartup { get; set; } = false;
     public AppThemeMode ThemeMode { get; set; } = AppThemeMode.Dark;
 
+    private const int MinScrollCaptureMaxHeight = 2000;
+    private const int MaxScrollCaptureMaxHeight = 60000;
+    private const int MinScrollCaptureStepDelayMs = 80;
+    private const int MaxScrollCaptureStepDelayMs = 1000;
+    private string _ocrLanguageTag = "auto";
+    private int _scrollCaptureMaxHeight = 30000;
+    private int _scrollCaptureStepDelayMs = 240;
+
+    /// <summary>OCR 语言标签（BCP-47，如 zh-CN / en-US）；"auto" 表示自动检测，空白或 null 归一为 "auto"。</summary>
+    public string OcrLanguageTag
+    {
+        get => _ocrLanguageTag;
+        set => _ocrLanguageTag = NormalizeOcrLanguageTag(value);
+    }
+
+    /// <summary>垂直滚动长截图允许的最大像素高度，合法区间 [2000, 60000]，默认 30000。</summary>
+    public int ScrollCaptureMaxHeight
+    {
+        get => _scrollCaptureMaxHeight;
+        set => _scrollCaptureMaxHeight = Math.Clamp(value, MinScrollCaptureMaxHeight, MaxScrollCaptureMaxHeight);
+    }
+
+    /// <summary>自动滚动每一步之间的延迟毫秒数，合法区间 [80, 1000]，默认 240。</summary>
+    public int ScrollCaptureStepDelayMs
+    {
+        get => _scrollCaptureStepDelayMs;
+        set => _scrollCaptureStepDelayMs = Math.Clamp(value, MinScrollCaptureStepDelayMs, MaxScrollCaptureStepDelayMs);
+    }
+
+    /// <summary>把可能来自旧版/手改 JSON 的 OCR 语言标签归一为安全值；空白回退 "auto"。</summary>
+    public static string NormalizeOcrLanguageTag(string? languageTag)
+    {
+        if (string.IsNullOrWhiteSpace(languageTag))
+            return "auto";
+        string trimmed = languageTag.Trim();
+        return trimmed.Equals("auto", StringComparison.OrdinalIgnoreCase) ? "auto" : trimmed;
+    }
+
+    /// <summary>规范化全部新增滚动截图/OCR 配置，使绕过 setter 或旧版 JSON 的场景也落回安全区间。</summary>
+    public void Normalize()
+    {
+        _ocrLanguageTag = NormalizeOcrLanguageTag(_ocrLanguageTag);
+        _scrollCaptureMaxHeight = Math.Clamp(_scrollCaptureMaxHeight, MinScrollCaptureMaxHeight, MaxScrollCaptureMaxHeight);
+        _scrollCaptureStepDelayMs = Math.Clamp(_scrollCaptureStepDelayMs, MinScrollCaptureStepDelayMs, MaxScrollCaptureStepDelayMs);
+    }
+
     public string GetHotkeyDisplayString() =>
         FormatHotkeyDisplayString(CaptureHotkeyModifiers, CaptureHotkeyVirtualKey);
 
@@ -127,6 +173,9 @@ public sealed class AppSettings
         DefaultSaveFormat = DefaultSaveFormat,
         ColorCopyFormat = ColorCopyFormat,
         LaunchAtStartup = LaunchAtStartup,
-        ThemeMode = ThemeMode
+        ThemeMode = ThemeMode,
+        OcrLanguageTag = OcrLanguageTag,
+        ScrollCaptureMaxHeight = ScrollCaptureMaxHeight,
+        ScrollCaptureStepDelayMs = ScrollCaptureStepDelayMs
     };
 }

@@ -361,6 +361,7 @@ public partial class PinWindow : Form
     private readonly AppSettings _settings;
     private readonly Action? _onCloseAllRequested;
     private readonly Action<PinWindow>? _onEditRequested;
+    private readonly Action<PinWindow>? _onOcrRequested;
     private int _pixelWidth;
     private int _pixelHeight;
     private readonly ContextMenuStrip _contextMenu;
@@ -403,6 +404,22 @@ public partial class PinWindow : Form
     private int _lastLeftDownX;
     private int _lastLeftDownY;
 
+    // 轻量化就地标注状态（Wave 2B）：浮条是独立 WPF 窗口，WinForms Controls 始终保持 0 个子控件。
+    private bool _isQuickAnnotating;
+    private PinQuickAnnotateBarWindow? _quickAnnotateBar;
+    private AnnotationEngine? _quickEngine;
+    private CapturedDesktop? _quickMosaicContext;
+    private AnnotationToolKind _quickTool = PinQuickAnnotateDefaults.DefaultTool;
+    private System.Windows.Media.Color _quickColor = PinQuickAnnotateDefaults.DefaultColor;
+    private double _quickThickness = PinQuickAnnotateDefaults.DefaultThickness;
+    private int _quickMosaicBlock = PinQuickAnnotateDefaults.DefaultMosaicBlock;
+    private bool _isQuickDrawing;
+    private bool _isSpacePanning;
+    private System.Windows.Point _quickDraftStart;
+    private bool _isMiddlePanning;
+    private NativePoint _lastPanCursor;
+    private ToolStripMenuItem? _quickAnnotateMenuItem;
+
     public PinWindow(
         BitmapSource image,
         PhysicalRect? initialVirtualPhysicalBounds,
@@ -411,7 +428,8 @@ public partial class PinWindow : Form
         Action? onCloseAllRequested = null,
         BitmapSource? baseImage = null,
         IReadOnlyList<AnnotationItem>? annotations = null,
-        Action<PinWindow>? onEditRequested = null)
+        Action<PinWindow>? onEditRequested = null,
+        Action<PinWindow>? onOcrRequested = null)
     {
         ArgumentNullException.ThrowIfNull(image);
         ArgumentNullException.ThrowIfNull(exportService);
@@ -424,6 +442,7 @@ public partial class PinWindow : Form
         _settings = settings;
         _onCloseAllRequested = onCloseAllRequested;
         _onEditRequested = onEditRequested;
+        _onOcrRequested = onOcrRequested;
         _pixelWidth = Math.Max(1, image.PixelWidth);
         _pixelHeight = Math.Max(1, image.PixelHeight);
 
@@ -499,6 +518,9 @@ public partial class PinWindow : Form
     public int WindowPixelWidth => _windowWidth;
     public int WindowPixelHeight => _windowHeight;
 
+    /// <summary>当前是否处于轻量化就地标注模式（独立 WPF 浮条激活中，WinForms 子控件数仍为 0）。</summary>
+    public bool IsQuickAnnotating => _isQuickAnnotating;
+
     // ───────────────────────── 悬停浮条诊断 / 主题同步 / 测试接缝 ─────────────────────────
 
     /// <summary>悬停浮条当前透明度（0f..1f）。</summary>
@@ -515,6 +537,7 @@ public partial class PinWindow : Form
     {
         _isDarkTheme = isDarkTheme;
         if (_closed || IsDisposed) return;
+        try { _quickAnnotateBar?.ApplyTheme(isDarkTheme); } catch { /* 浮条可能正在关闭 */ }
         if (IsHandleCreated) RenderAndValidate(_windowWidth, _windowHeight);
     }
 
@@ -540,6 +563,9 @@ public partial class PinWindow : Form
     /// <summary>当前显示/导出的合成图（底图 + 标注烘焙结果）。</summary>
     public BitmapSource CurrentImage => _image;
 
+    /// <summary>取当前显示/导出所用合成图（含旋转 90° / 水平翻转等已烘焙方向），供 OCR 等下游使用。</summary>
+    public BitmapSource GetDisplayImageForExport() => _image;
+
     /// <summary>贴图文档的标注深拷贝列表，外部修改不会污染窗口内部状态。</summary>
     public IReadOnlyList<AnnotationItem> Annotations => _annotations.Select(a => a.Clone()).ToList();
 
@@ -560,6 +586,7 @@ public partial class PinWindow : Form
     public void RequestSecondaryEdit()
     {
         if (_closed) return;
+        if (_isQuickAnnotating) ExitQuickAnnotateMode(commitActiveDraft: true);
         Action<PinWindow>? handler = _onEditRequested;
         if (handler is null)
         {
@@ -593,6 +620,7 @@ public partial class PinWindow : Form
         ArgumentNullException.ThrowIfNull(baseImage);
         ArgumentNullException.ThrowIfNull(compositedImage);
         if (_closed) return;
+        if (_isQuickAnnotating) ExitQuickAnnotateMode(commitActiveDraft: true);
 
         double centerX = _windowLeft + _windowWidth / 2.0;
         double centerY = _windowTop + _windowHeight / 2.0;
@@ -687,6 +715,7 @@ public partial class PinWindow : Form
     public void Rotate90Clockwise()
     {
         if (_closed) return;
+        if (_isQuickAnnotating) ExitQuickAnnotateMode(commitActiveDraft: true);
         BitmapSource rotated = RotateClockwise90(_image);
         ApplyDocumentUpdate(rotated, Array.Empty<AnnotationItem>(), rotated, "已旋转 90°");
     }
@@ -695,6 +724,7 @@ public partial class PinWindow : Form
     public void FlipHorizontal()
     {
         if (_closed) return;
+        if (_isQuickAnnotating) ExitQuickAnnotateMode(commitActiveDraft: true);
         BitmapSource flipped = FlipBitmapHorizontal(_image);
         ApplyDocumentUpdate(flipped, Array.Empty<AnnotationItem>(), flipped, "已水平翻转");
     }
@@ -722,6 +752,13 @@ public partial class PinWindow : Form
         var converted = new FormatConvertedBitmap(source, MediaPixelFormats.Bgra32, null, 0.0);
         converted.Freeze();
         return converted;
+    }
+
+    /// <summary>识别文字（O / Ctrl+Shift+O）：仅当 App 挂载了 OCR 回调时触发，否则静默忽略。</summary>
+    internal void RequestOcr()
+    {
+        if (_closed || _onOcrRequested is null) return;
+        _onOcrRequested(this);
     }
 
     public void CopyImageToClipboard()
@@ -970,6 +1007,7 @@ public partial class PinWindow : Form
                 SwpNoZOrder | SwpNoActivate | SwpNoCopyBits | SwpNoRedraw);
         }
         RenderAndValidate(width, height);
+        if (_isQuickAnnotating) SyncQuickBarPosition();
     }
 
     private void RenderAndValidate(int width, int height, IntPtr paintDc = default)
@@ -1010,6 +1048,7 @@ public partial class PinWindow : Form
     {
         if (!_closed)
         {
+            if (_isQuickAnnotating) ExitQuickAnnotateMode(commitActiveDraft: true);
             _closed = true;
             PauseVsync();
             StopHoverBarTimer();
@@ -1020,6 +1059,7 @@ public partial class PinWindow : Form
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         _closed = true;
+        if (_isQuickAnnotating) ExitQuickAnnotateMode(commitActiveDraft: true);
         StopHoverBarTimer();
         DisposeRendererAndPacer();
         Closed?.Invoke(this, EventArgs.Empty);
@@ -1031,6 +1071,7 @@ public partial class PinWindow : Form
         if (disposing)
         {
             _closed = true;
+            if (_isQuickAnnotating) ExitQuickAnnotateMode(commitActiveDraft: true);
             StopHoverBarTimer();
             DisposeHoverBarTimer();
             DisposeRendererAndPacer();
@@ -1185,6 +1226,48 @@ public partial class PinWindow : Form
             base.OnMouseDown(e);
             return;
         }
+        if (_isQuickAnnotating)
+        {
+            if (e.Button == MouseButtons.Middle)
+            {
+                _isMiddlePanning = true;
+                _ = GetCursorPos(out _lastPanCursor);
+                Capture = true;
+                return;
+            }
+            if (e.Button == MouseButtons.Left)
+            {
+                _lastLeftDownTimestamp = 0;
+                if (_isSpacePanning)
+                {
+                    // 按住 Space + 左键：沿用原生窗口拖动（HT_CAPTION），松手后同步浮条停靠位置。
+                    try
+                    {
+                        Activate();
+                        ReleaseCapture();
+                        _ = SendMessage(Handle, WmNcLButtonDown, HtCaption, IntPtr.Zero);
+                    }
+                    finally
+                    {
+                        if (!_closed && IsHandleCreated)
+                        {
+                            SyncWindowFromActual();
+                            _anchor = default;
+                            RenderAndValidate(_windowWidth, _windowHeight);
+                            SyncQuickBarPosition();
+                        }
+                    }
+                    return;
+                }
+                if (!_isQuickDrawing)
+                {
+                    BeginQuickStroke(ClientToImagePoint(e.X, e.Y));
+                }
+                return;
+            }
+            base.OnMouseDown(e);
+            return;
+        }
         if (e.Button == MouseButtons.Left)
         {
             // 悬停浮条命中：进入按钮按下态并吞掉本次左键，绝不启动窗口拖动 / 双击关闭。
@@ -1332,6 +1415,32 @@ public partial class PinWindow : Form
     {
         base.OnMouseMove(e);
         if (_closed) return;
+        if (_isMiddlePanning)
+        {
+            if ((e.Button & MouseButtons.Middle) == 0)
+            {
+                EndMiddlePan();
+                return;
+            }
+            if (GetCursorPos(out NativePoint cursor))
+            {
+                int dx = cursor.X - _lastPanCursor.X;
+                int dy = cursor.Y - _lastPanCursor.Y;
+                _lastPanCursor = cursor;
+                if (dx != 0 || dy != 0)
+                    ApplyPhysicalBounds(_windowLeft + dx, _windowTop + dy, _windowWidth, _windowHeight, force: true);
+            }
+            return;
+        }
+        if (_isQuickAnnotating)
+        {
+            if (_isQuickDrawing)
+            {
+                bool constrain = (ModifierKeys & (Keys.Shift | Keys.Alt)) != 0;
+                UpdateQuickStroke(ClientToImagePoint(e.X, e.Y), constrain);
+            }
+            return;
+        }
         UpdateHoverBarFromPointer(e.X, e.Y);
     }
 
@@ -1340,6 +1449,19 @@ public partial class PinWindow : Form
         if (_closed)
         {
             base.OnMouseUp(e);
+            return;
+        }
+        if (_isMiddlePanning && e.Button == MouseButtons.Middle)
+        {
+            EndMiddlePan();
+            return;
+        }
+        if (_isQuickAnnotating)
+        {
+            if (e.Button == MouseButtons.Left && _isQuickDrawing)
+            {
+                EndQuickStroke();
+            }
             return;
         }
         if (e.Button == MouseButtons.Left && _pressedButtonIndex >= 0)
@@ -1391,7 +1513,7 @@ public partial class PinWindow : Form
         _hoveredButtonIndex = -1;
         _pressedButtonIndex = -1;
         UpdateHoverCursor(-1);
-        StartHoverBarAnimation();
+        if (!_isQuickAnnotating) StartHoverBarAnimation();
         EnsureVsyncRunning();
     }
 
@@ -1405,6 +1527,12 @@ public partial class PinWindow : Form
 
     private void UpdateHoverCursor(int hoveredButtonIndex)
     {
+        if (_isQuickAnnotating)
+        {
+            Cursor desiredQuick = _isSpacePanning ? Cursors.SizeAll : Cursors.Cross;
+            if (!ReferenceEquals(Cursor, desiredQuick)) Cursor = desiredQuick;
+            return;
+        }
         Cursor desired = hoveredButtonIndex >= 0 ? Cursors.Hand : Cursors.Default;
         if (!ReferenceEquals(Cursor, desired)) Cursor = desired;
     }
@@ -1502,6 +1630,74 @@ public partial class PinWindow : Form
         bool shift = e.Shift;
         bool alt = e.Alt;
 
+        // A（无修饰键）：切换进入 / 退出轻量化就地标注模式。
+        if (key == Keys.A && !ctrl && !alt && !shift)
+        {
+            e.Handled = true;
+            e.SuppressKeyPress = true;
+            if (_isQuickAnnotating) ExitQuickAnnotateMode(commitActiveDraft: true);
+            else EnterQuickAnnotateMode();
+            return;
+        }
+
+        if (_isQuickAnnotating)
+        {
+            // Esc 在快标态下只退出快标、不关闭贴图窗口；退出后再按 Esc 才关闭贴图。
+            if (key == Keys.Escape)
+            {
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                ExitQuickAnnotateMode(commitActiveDraft: true);
+                return;
+            }
+            if (ctrl && !alt && key == Keys.Z)
+            {
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                if (shift) QuickAnnotateRedo();
+                else QuickAnnotateUndo();
+                return;
+            }
+            if (ctrl && !alt && key == Keys.Y)
+            {
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                QuickAnnotateRedo();
+                return;
+            }
+            if (!ctrl && !alt && !shift)
+            {
+                AnnotationToolKind? digitTool = key switch
+                {
+                    Keys.D1 or Keys.NumPad1 => AnnotationToolKind.Brush,
+                    Keys.D2 or Keys.NumPad2 => AnnotationToolKind.Highlighter,
+                    Keys.D3 or Keys.NumPad3 => AnnotationToolKind.Arrow,
+                    Keys.D4 or Keys.NumPad4 => AnnotationToolKind.Rectangle,
+                    Keys.D5 or Keys.NumPad5 => AnnotationToolKind.NumberMarker,
+                    Keys.D6 or Keys.NumPad6 => AnnotationToolKind.Mosaic,
+                    _ => null
+                };
+                if (digitTool is AnnotationToolKind quickTool)
+                {
+                    e.Handled = true;
+                    e.SuppressKeyPress = true;
+                    SelectQuickTool(quickTool);
+                    return;
+                }
+                if (key == Keys.Space)
+                {
+                    e.Handled = true;
+                    e.SuppressKeyPress = true;
+                    if (!_isSpacePanning)
+                    {
+                        _isSpacePanning = true;
+                        UpdateHoverCursor(-1);
+                    }
+                    return;
+                }
+            }
+        }
+
         if (key == Keys.Escape)
         {
             e.Handled = true;
@@ -1534,6 +1730,13 @@ public partial class PinWindow : Form
                 e.SuppressKeyPress = true;
                 if (shift) QuickSaveImage();
                 else SaveImageAs();
+                return;
+            }
+            if (key == Keys.O && shift)
+            {
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                RequestOcr();
                 return;
             }
             if (key == Keys.Down || key == Keys.Up)
@@ -1617,6 +1820,13 @@ public partial class PinWindow : Form
                 FlipHorizontal();
                 return;
             }
+            if (key == Keys.O)
+            {
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                RequestOcr();
+                return;
+            }
         }
 
         // 方向键微调：普通 1px，按住 Shift 加速到 10px。
@@ -1632,6 +1842,19 @@ public partial class PinWindow : Form
         }
 
         base.OnKeyDown(e);
+    }
+
+    protected override void OnKeyUp(KeyEventArgs e)
+    {
+        if (e.KeyCode == Keys.Space)
+        {
+            _isSpacePanning = false;
+            if (_isQuickAnnotating) UpdateHoverCursor(-1);
+            e.Handled = true;
+            e.SuppressKeyPress = true;
+            return;
+        }
+        base.OnKeyUp(e);
     }
 
     // ───────────────────────── 透明度（Win32 分层窗口硬件 alpha） ─────────────────────────
@@ -1752,6 +1975,8 @@ public partial class PinWindow : Form
 
     private PinHoverBarRenderState BuildHoverBarRenderState()
     {
+        // 就地快标期间强制隐藏悬停 4 按钮浮条，杜绝绘制时误触编辑/复制/保存/关闭。
+        if (_isQuickAnnotating) return PinHoverBarRenderState.Hidden;
         // 仅当按下按钮与当前悬停按钮一致时呈现按下高亮（拖出按钮即恢复普通悬停态）。
         int effectivePressed = _pressedButtonIndex >= 0 && _pressedButtonIndex == _hoveredButtonIndex ? _pressedButtonIndex : -1;
         return new PinHoverBarRenderState(_hoverAlpha, _hoveredButtonIndex, effectivePressed, _isDarkTheme);
@@ -1786,6 +2011,25 @@ public partial class PinWindow : Form
             Font = _menuBoldFont
         };
         editItem.Click += (_, _) => RequestSecondaryEdit();
+
+        var quickAnnotateItem = new ToolStripMenuItem("就地快标")
+        {
+            ShortcutKeyDisplayString = "A",
+            CheckOnClick = false
+        };
+        quickAnnotateItem.Click += (_, _) =>
+        {
+            if (_isQuickAnnotating) ExitQuickAnnotateMode(commitActiveDraft: true);
+            else EnterQuickAnnotateMode();
+        };
+        _quickAnnotateMenuItem = quickAnnotateItem;
+
+        var ocrItem = new ToolStripMenuItem("识别文字")
+        {
+            ShortcutKeyDisplayString = "O",
+            Enabled = _onOcrRequested is not null
+        };
+        ocrItem.Click += (_, _) => RequestOcr();
 
         var copyItem = new ToolStripMenuItem("复制图像") { ShortcutKeyDisplayString = "Ctrl+C" };
         copyItem.Click += (_, _) => CopyImageToClipboard();
@@ -1837,6 +2081,8 @@ public partial class PinWindow : Form
         menu.Items.AddRange(new ToolStripItem[]
         {
             editItem,
+            quickAnnotateItem,
+            ocrItem,
             copyItem,
             saveAsItem,
             quickSaveItem,
@@ -1856,6 +2102,7 @@ public partial class PinWindow : Form
     private void RefreshMenuState()
     {
         _topmostMenuItem.Checked = TopMost;
+        if (_quickAnnotateMenuItem is not null) _quickAnnotateMenuItem.Checked = _isQuickAnnotating;
         foreach ((ToolStripMenuItem item, double value) in _opacityMenuItems)
             item.Checked = Math.Abs(_opacity - value) < 0.005;
     }
@@ -1883,6 +2130,493 @@ public partial class PinWindow : Form
         {
             Close();
         }
+    }
+
+    // ───────────────────────── 轻量化就地标注（Wave 2B：独立 WPF 浮条 + Direct2D 纹理就地更新） ─────────────────────────
+
+    internal PinQuickAnnotateBarWindow? QuickAnnotateBarForTest => _quickAnnotateBar;
+
+    /// <summary>
+    /// 进入就地标注：以无损底图 + 既有标注初始化独立标注引擎，创建无焦点 WPF 浮条并停靠在贴图旁；
+    /// WinForms 子控件数量保持为 0，贴图仍由 Direct2D 硬件直绘、仅就地替换 GPU 纹理。
+    /// </summary>
+    internal void EnterQuickAnnotateMode()
+    {
+        if (_closed || IsDisposed || _isQuickAnnotating) return;
+        PinQuickAnnotateBarWindow? bar = null;
+        try
+        {
+            var engine = new AnnotationEngine();
+            // 逐条载入既有标注并建立逐条可撤销快照：Ctrl+Z 既能撤新画的，也能一路回退旧标注。
+            engine.LoadInitialItems(_annotations);
+
+            _quickEngine = engine;
+            _quickMosaicContext = null;
+            _quickDraftStart = default;
+            _isQuickDrawing = false;
+            _isSpacePanning = false;
+            _isMiddlePanning = false;
+            _isQuickAnnotating = true;
+
+            // 隐藏悬停 4 按钮浮条：快标期间鼠标移动只作用于画布，避免误触编辑 / 复制 / 保存 / 关闭。
+            _targetHoverAlpha = 0f;
+            _hoverAlpha = 0f;
+            _hoveredButtonIndex = -1;
+            _pressedButtonIndex = -1;
+            StopHoverBarTimer();
+
+            bar = new PinQuickAnnotateBarWindow(_isDarkTheme);
+            bar.ToolSelected += OnQuickBarToolSelected;
+            bar.ColorSelected += OnQuickBarColorSelected;
+            bar.ThicknessSelected += OnQuickBarThicknessSelected;
+            bar.UndoRequested += OnQuickBarUndoRequested;
+            bar.RedoRequested += OnQuickBarRedoRequested;
+            bar.FinishRequested += OnQuickBarFinishRequested;
+            _quickAnnotateBar = bar;
+
+            PushQuickBarState();
+            bar.PositionNearPin(CurrentVirtualPhysicalBounds);
+            bar.Show();
+            bar.PositionNearPin(CurrentVirtualPhysicalBounds);
+
+            Cursor = Cursors.Cross;
+            RefreshMenuState();
+            RenderAndValidate(_windowWidth, _windowHeight);
+            ShowStatusBadge("就地标注：A / Esc 完成");
+        }
+        catch (Exception ex)
+        {
+            _isQuickAnnotating = false;
+            _isQuickDrawing = false;
+            _isSpacePanning = false;
+            _isMiddlePanning = false;
+            _quickEngine = null;
+            _quickMosaicContext = null;
+            _quickAnnotateBar = null;
+            if (bar is not null)
+            {
+                UnbindQuickBar(bar);
+                try { bar.Close(); } catch { /* 浮条可能未完成创建 */ }
+            }
+            if (!_closed && !IsDisposed)
+            {
+                Cursor = Cursors.SizeAll;
+                RefreshMenuState();
+                ShowStatusBadge("进入就地标注失败：" + ex.Message, isError: true);
+            }
+        }
+    }
+
+    /// <summary>
+    /// 退出就地标注：按 commitActiveDraft 提交 / 取消进行中草稿，将引擎条目深拷贝写回 _annotations，
+    /// 以无损底图重算最终合成图 _image 并就地刷新纹理；随后解绑关闭浮条并释放马赛克上下文。幂等。
+    /// </summary>
+    internal void ExitQuickAnnotateMode(bool commitActiveDraft = false)
+    {
+        if (!_isQuickAnnotating) return;
+        _isQuickAnnotating = false;
+        _isQuickDrawing = false;
+        _isSpacePanning = false;
+        _isMiddlePanning = false;
+
+        AnnotationEngine? engine = _quickEngine;
+        bool shouldRender = !_closed && !IsDisposed;
+        try
+        {
+            if (engine is not null)
+            {
+                if (engine.ActiveDraft is not null)
+                {
+                    if (commitActiveDraft) engine.CommitDraft();
+                    else engine.CancelDraft();
+                }
+                _annotations = engine.Items.Select(item => item.Clone()).ToList();
+                if (shouldRender)
+                {
+                    BitmapSource composite = BuildQuickComposite(engine.Items, activeDraft: null);
+                    ApplyQuickImageToRenderer(composite);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            if (shouldRender) ShowStatusBadge("保存标注失败：" + ex.Message, isError: true);
+        }
+        finally
+        {
+            PinQuickAnnotateBarWindow? bar = _quickAnnotateBar;
+            _quickAnnotateBar = null;
+            if (bar is not null)
+            {
+                UnbindQuickBar(bar);
+                try { bar.Close(); } catch { /* 浮条可能已自行关闭 */ }
+            }
+            _quickEngine = null;
+            _quickMosaicContext = null;
+            _isQuickDrawing = false;
+            _isSpacePanning = false;
+            _isMiddlePanning = false;
+            if (shouldRender)
+            {
+                try { Capture = false; } catch { /* 句柄可能已释放 */ }
+                Cursor = Cursors.SizeAll;
+                RefreshMenuState();
+            }
+        }
+    }
+
+    private void UnbindQuickBar(PinQuickAnnotateBarWindow bar)
+    {
+        try
+        {
+            bar.ToolSelected -= OnQuickBarToolSelected;
+            bar.ColorSelected -= OnQuickBarColorSelected;
+            bar.ThicknessSelected -= OnQuickBarThicknessSelected;
+            bar.UndoRequested -= OnQuickBarUndoRequested;
+            bar.RedoRequested -= OnQuickBarRedoRequested;
+            bar.FinishRequested -= OnQuickBarFinishRequested;
+        }
+        catch
+        {
+            // 已关闭的 WPF 窗口解绑失败不阻断清理。
+        }
+    }
+
+    private void OnQuickBarToolSelected(AnnotationToolKind tool) => SelectQuickTool(tool);
+
+    private void OnQuickBarColorSelected(System.Windows.Media.Color color)
+    {
+        _quickColor = color;
+        PushQuickBarState();
+    }
+
+    private void OnQuickBarThicknessSelected(double thickness)
+    {
+        if (!double.IsFinite(thickness) || thickness <= 0) return;
+        _quickThickness = thickness;
+        PushQuickBarState();
+    }
+
+    private void OnQuickBarUndoRequested() => QuickAnnotateUndo();
+
+    private void OnQuickBarRedoRequested() => QuickAnnotateRedo();
+
+    private void OnQuickBarFinishRequested() => ExitQuickAnnotateMode(commitActiveDraft: true);
+
+    private static bool IsQuickToolSupported(AnnotationToolKind tool)
+        => tool is AnnotationToolKind.Brush or AnnotationToolKind.Highlighter or AnnotationToolKind.Arrow
+            or AnnotationToolKind.Rectangle or AnnotationToolKind.NumberMarker or AnnotationToolKind.Mosaic;
+
+    private void SelectQuickTool(AnnotationToolKind tool)
+    {
+        if (!IsQuickToolSupported(tool)) return;
+        _quickTool = tool;
+        PushQuickBarState();
+        if (_isQuickAnnotating) UpdateHoverCursor(-1);
+    }
+
+    private void PushQuickBarState()
+    {
+        PinQuickAnnotateBarWindow? bar = _quickAnnotateBar;
+        AnnotationEngine? engine = _quickEngine;
+        if (bar is null || engine is null) return;
+        try
+        {
+            bar.UpdateState(new PinQuickAnnotateToolState(
+                _quickTool,
+                _quickColor,
+                _quickThickness,
+                _quickMosaicBlock,
+                engine.CanUndo,
+                engine.CanRedo,
+                engine.Items.Count));
+        }
+        catch
+        {
+            // 浮条正在关闭时容忍状态推送失败。
+        }
+    }
+
+    private void SyncQuickAnnotationsFromEngine()
+    {
+        AnnotationEngine? engine = _quickEngine;
+        if (engine is null) return;
+        _annotations = engine.Items.Select(item => item.Clone()).ToList();
+    }
+
+    private BitmapSource BuildQuickComposite(IReadOnlyList<AnnotationItem> items, AnnotationItem? activeDraft)
+    {
+        // 马赛克取样上下文按需惰性构建一次，后续每帧直接采样真实底图像素。
+        _quickMosaicContext ??= AnnotationRenderer.CreateLocalMosaicContext(_baseImage);
+        return AnnotationRenderer.RenderLocalComposite(_baseImage, _quickMosaicContext, items, activeDraft);
+    }
+
+    private void ApplyQuickImageToRenderer(BitmapSource composite)
+    {
+        _image = composite;
+        if (_closed || IsDisposed) return;
+        if (IsHandleCreated && _renderer is not null && _rendererHwnd == Handle)
+        {
+            try
+            {
+                _renderer.UpdateSourceBitmap(composite);
+            }
+            catch (Exception ex)
+            {
+                _renderer.LastError = "就地标注纹理更新失败: " + ex.Message;
+            }
+            RenderAndValidate(_windowWidth, _windowHeight);
+        }
+    }
+
+    private void RefreshQuickView()
+    {
+        AnnotationEngine? engine = _quickEngine;
+        if (engine is null) return;
+        BitmapSource composite = BuildQuickComposite(engine.Items, engine.ActiveDraft);
+        ApplyQuickImageToRenderer(composite);
+    }
+
+    /// <summary>客户端物理坐标 → 底图局部像素坐标（按当前缩放逆映射并夹紧到图像范围）。</summary>
+    private System.Windows.Point ClientToImagePoint(int clientX, int clientY)
+    {
+        double zoom = Math.Max(0.01, _currentZoom);
+        double x = Math.Clamp(clientX / zoom, 0.0, _pixelWidth);
+        double y = Math.Clamp(clientY / zoom, 0.0, _pixelHeight);
+        return new System.Windows.Point(x, y);
+    }
+
+    private void BeginQuickStroke(System.Windows.Point imagePoint)
+    {
+        AnnotationEngine? engine = _quickEngine;
+        if (engine is null) return;
+        if (_quickTool == AnnotationToolKind.NumberMarker)
+        {
+            // 序号笔：单击即按当前最大序号自增落点并提交。
+            engine.Add(new NumberMarkerAnnotation
+            {
+                X = imagePoint.X,
+                Y = imagePoint.Y,
+                Number = engine.GetNextMarkerNumber(),
+                Radius = 14.0,
+                StrokeColor = _quickColor,
+                StrokeThickness = _quickThickness
+            });
+            SyncQuickAnnotationsFromEngine();
+            RefreshQuickView();
+            PushQuickBarState();
+            return;
+        }
+
+        AnnotationItem? draft = _quickTool switch
+        {
+            AnnotationToolKind.Arrow or AnnotationToolKind.Rectangle => new ShapeAnnotation
+            {
+                ShapeKind = _quickTool,
+                StartX = imagePoint.X,
+                StartY = imagePoint.Y,
+                EndX = imagePoint.X,
+                EndY = imagePoint.Y,
+                StrokeColor = _quickColor,
+                StrokeThickness = _quickThickness
+            },
+            AnnotationToolKind.Brush => CreateQuickBrushDraft(imagePoint),
+            AnnotationToolKind.Highlighter => CreateQuickHighlighterDraft(imagePoint),
+            AnnotationToolKind.Mosaic => CreateQuickMosaicDraft(imagePoint),
+            _ => null
+        };
+        if (draft is null) return;
+        _quickDraftStart = imagePoint;
+        _isQuickDrawing = true;
+        engine.ActiveDraft = draft;
+        RefreshQuickView();
+        PushQuickBarState();
+    }
+
+    private BrushAnnotation CreateQuickBrushDraft(System.Windows.Point pt)
+    {
+        var brush = new BrushAnnotation
+        {
+            StrokeColor = _quickColor,
+            StrokeThickness = _quickThickness
+        };
+        brush.Points.Add(pt);
+        return brush;
+    }
+
+    private HighlighterAnnotation CreateQuickHighlighterDraft(System.Windows.Point pt)
+    {
+        var highlighter = new HighlighterAnnotation
+        {
+            StrokeColor = _quickColor,
+            StrokeThickness = _quickThickness,
+            Opacity = 0.42
+        };
+        highlighter.Points.Add(pt);
+        return highlighter;
+    }
+
+    private MosaicAnnotation CreateQuickMosaicDraft(System.Windows.Point pt)
+    {
+        var mosaic = new MosaicAnnotation
+        {
+            StrokeColor = _quickColor,
+            BlockSize = _quickMosaicBlock,
+            BrushRadius = 16.0
+        };
+        mosaic.Points.Add(pt);
+        return mosaic;
+    }
+
+    private void UpdateQuickStroke(System.Windows.Point rawImagePoint, bool constrain)
+    {
+        AnnotationEngine? engine = _quickEngine;
+        if (!_isQuickDrawing || engine?.ActiveDraft is not AnnotationItem draft) return;
+        switch (draft)
+        {
+            case ShapeAnnotation shape:
+                System.Windows.Point start = new(shape.StartX, shape.StartY);
+                System.Windows.Point end = AnnotationGeometryPolicy.ApplyConstraint(shape.ShapeKind, start, rawImagePoint, constrain);
+                end = new System.Windows.Point(
+                    Math.Clamp(end.X, 0.0, _pixelWidth),
+                    Math.Clamp(end.Y, 0.0, _pixelHeight));
+                shape.EndX = end.X;
+                shape.EndY = end.Y;
+                break;
+
+            case BrushAnnotation brush:
+                AppendQuickLinePoint(brush.Points, AnnotationToolKind.Brush, rawImagePoint, constrain, 0.75);
+                break;
+
+            case HighlighterAnnotation highlighter:
+                AppendQuickLinePoint(highlighter.Points, AnnotationToolKind.Highlighter, rawImagePoint, constrain, Math.Max(1.0, _quickThickness * 0.35));
+                break;
+
+            case MosaicAnnotation mosaic:
+                double step = Math.Max(1.5, mosaic.BrushRadius * 0.35);
+                if (mosaic.Points.Count == 0 || QuickDistance(mosaic.Points[^1], rawImagePoint) >= step)
+                    mosaic.Points.Add(rawImagePoint);
+                break;
+        }
+        RefreshQuickView();
+    }
+
+    private void AppendQuickLinePoint(List<System.Windows.Point> points, AnnotationToolKind kind, System.Windows.Point raw, bool constrain, double minStep)
+    {
+        System.Windows.Point target = raw;
+        if (constrain && points.Count > 0)
+            target = AnnotationGeometryPolicy.ApplyConstraint(kind, _quickDraftStart, raw, true);
+        target = new System.Windows.Point(
+            Math.Clamp(target.X, 0.0, _pixelWidth),
+            Math.Clamp(target.Y, 0.0, _pixelHeight));
+        if (points.Count == 0 || QuickDistance(points[^1], target) >= minStep)
+            points.Add(target);
+    }
+
+    private static double QuickDistance(System.Windows.Point a, System.Windows.Point b)
+    {
+        double dx = a.X - b.X;
+        double dy = a.Y - b.Y;
+        return Math.Sqrt(dx * dx + dy * dy);
+    }
+
+    private void EndQuickStroke()
+    {
+        AnnotationEngine? engine = _quickEngine;
+        _isQuickDrawing = false;
+        if (engine is null) return;
+        if (engine.ActiveDraft is not null)
+        {
+            // 无效草稿（如 Shape 长度不足 2px）由引擎自动丢弃；有效草稿提交并清空重做栈。
+            engine.CommitDraft();
+            SyncQuickAnnotationsFromEngine();
+            RefreshQuickView();
+        }
+        PushQuickBarState();
+    }
+
+    internal void QuickAnnotateUndo()
+    {
+        if (!_isQuickAnnotating || _quickEngine is null) return;
+        AnnotationEngine engine = _quickEngine;
+        bool cancelledDraft = false;
+        if (engine.ActiveDraft is not null)
+        {
+            _isQuickDrawing = false;
+            engine.CancelDraft();
+            cancelledDraft = true;
+        }
+        bool changed = engine.Undo();
+        if (!changed && !cancelledDraft)
+        {
+            PushQuickBarState();
+            return;
+        }
+        SyncQuickAnnotationsFromEngine();
+        RefreshQuickView();
+        PushQuickBarState();
+    }
+
+    internal void QuickAnnotateRedo()
+    {
+        if (!_isQuickAnnotating || _quickEngine is null) return;
+        AnnotationEngine engine = _quickEngine;
+        bool cancelledDraft = false;
+        if (engine.ActiveDraft is not null)
+        {
+            _isQuickDrawing = false;
+            engine.CancelDraft();
+            cancelledDraft = true;
+        }
+        if (!engine.Redo())
+        {
+            if (cancelledDraft) RefreshQuickView();
+            PushQuickBarState();
+            return;
+        }
+        SyncQuickAnnotationsFromEngine();
+        RefreshQuickView();
+        PushQuickBarState();
+    }
+
+    /// <summary>测试钩子：设定当前工具 / 颜色 / 线宽并同步到浮条；颜色与线宽为空时保持原值。</summary>
+    internal void SetQuickAnnotateToolForTest(AnnotationToolKind tool, System.Windows.Media.Color? color = null, double? thickness = null)
+    {
+        if (IsQuickToolSupported(tool)) _quickTool = tool;
+        if (color is System.Windows.Media.Color c) _quickColor = c;
+        if (thickness is double t && double.IsFinite(t) && t > 0) _quickThickness = t;
+        PushQuickBarState();
+        if (_isQuickAnnotating) UpdateHoverCursor(-1);
+    }
+
+    /// <summary>
+    /// 测试钩子：模拟一次真实客户端按下 → 移动 → 抬起，完整走客户端坐标 → 缩放逆映射 → AnnotationEngine →
+    /// RenderLocalComposite → Direct2DPinRenderer.UpdateSourceBitmap 链路。
+    /// </summary>
+    internal void SimulateQuickStrokeForTest(System.Drawing.Point clientStart, System.Drawing.Point clientEnd)
+    {
+        if (!_isQuickAnnotating || _quickEngine is null) return;
+        System.Windows.Point start = ClientToImagePoint(clientStart.X, clientStart.Y);
+        System.Windows.Point end = ClientToImagePoint(clientEnd.X, clientEnd.Y);
+        BeginQuickStroke(start);
+        if (!_isQuickDrawing) return; // 序号笔单击即提交，无草稿阶段
+        UpdateQuickStroke(end, constrain: false);
+        EndQuickStroke();
+    }
+
+    private void SyncQuickBarPosition()
+    {
+        PinQuickAnnotateBarWindow? bar = _quickAnnotateBar;
+        if (bar is null || _closed || IsDisposed) return;
+        try { bar.PositionNearPin(CurrentVirtualPhysicalBounds); } catch { /* 浮条关闭中 */ }
+    }
+
+    private void EndMiddlePan()
+    {
+        if (!_isMiddlePanning) return;
+        _isMiddlePanning = false;
+        try { Capture = false; } catch { /* 句柄可能已释放 */ }
+        SyncQuickBarPosition();
     }
 
     // ───────────────────────── VSync 节拍器（后台线程仅 DwmFlush + PostMessage） ─────────────────────────

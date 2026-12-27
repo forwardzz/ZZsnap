@@ -191,6 +191,11 @@ public sealed class Direct2DPinRenderer : IDisposable
     private double _maxRenderMs;
     private string? _lastError;
     private GdiBitmap? _backBuffer;
+    private bool _sourceHasTransparency;
+
+    private const int CheckerTileSize = 8;
+    private static readonly byte[] CheckerLightBgr = { 0xF5, 0xF2, 0xF0 }; // #F0F2F5（BGR）
+    private static readonly byte[] CheckerDarkBgr = { 0xE6, 0xDF, 0xDC }; // #DCDFE6（BGR）
 
     public Direct2DPinRenderer(BitmapSource image, IntPtr hwnd, double uiScale = 1.0, bool forceGdiFallback = false)
     {
@@ -239,6 +244,8 @@ public sealed class Direct2DPinRenderer : IDisposable
     public double MaxRenderMs => _maxRenderMs;
     public double AverageRenderMs => _renderedFrames > 0 ? _totalRenderMs / _renderedFrames : 0.0;
     public string? LastError { get => _lastError; set => _lastError = value; }
+    /// <summary>最近一次构建的源图是否含 alpha &lt; 255 的透明像素；为 true 时显示层把源图合成到 8×8 棋盘格上。</summary>
+    public bool SourceHasTransparency => _sourceHasTransparency;
 
     /// <summary>每帧渲染耗时（毫秒）历史，供真机 VSync 压测统计。</summary>
     public double[] GetFrameTimesMsSnapshot() => _frameTimesMs.ToArray();
@@ -253,34 +260,120 @@ public sealed class Direct2DPinRenderer : IDisposable
         return (_mipW[index], _mipH[index]);
     }
 
+    /// <summary>
+    /// 就地快速替换源图并刷新全部托管 Mipmap 与 GPU 纹理：复用现有 HWND RenderTarget，不重建窗口、不闪烁，
+    /// COM 引用计数保持平衡；GDI+ 回退路径共用同一套托管 Mip，更新后同样即时生效。
+    /// </summary>
+    public void UpdateSourceBitmap(BitmapSource newSource)
+    {
+        ArgumentNullException.ThrowIfNull(newSource);
+        if (_disposed) throw new ObjectDisposedException(nameof(Direct2DPinRenderer));
+
+        var mips = new GdiBitmap[MipLevelCount];
+        var pixels = new byte[MipLevelCount][];
+        var widths = new int[MipLevelCount];
+        var heights = new int[MipLevelCount];
+        bool hasTransparency;
+        try
+        {
+            BuildMipPyramidCore(newSource, mips, pixels, widths, heights, out hasTransparency);
+        }
+        catch
+        {
+            for (int i = 0; i < MipLevelCount; i++) mips[i]?.Dispose();
+            throw;
+        }
+
+        // 先切换托管 Mip（GDI+ 回退路径立即生效），再逐一替换 GPU 纹理。
+        for (int i = 0; i < MipLevelCount; i++)
+        {
+            _mips[i]?.Dispose();
+            _mips[i] = mips[i];
+            _mipPixels[i] = pixels[i];
+            _mipW[i] = widths[i];
+            _mipH[i] = heights[i];
+        }
+        _sourceHasTransparency = hasTransparency;
+        _backBuffer?.Dispose();
+        _backBuffer = null;
+
+        if (_isDirect2DActive && _target != IntPtr.Zero)
+        {
+            bool uploadOk = true;
+            for (int i = 0; i < MipLevelCount; i++)
+            {
+                IntPtr gpu;
+                try
+                {
+                    gpu = CreateGpuBitmap(_mipPixels[i], _mipW[i], _mipH[i], D2D1AlphaModePremultiplied);
+                }
+                catch (Exception ex)
+                {
+                    _lastError = "就地更新 GPU 纹理失败: " + ex.Message;
+                    uploadOk = false;
+                    break;
+                }
+                ReleaseTracked(ref _gpuMips[i]);
+                _gpuMips[i] = gpu;
+                _liveComRefs++;
+            }
+            if (!uploadOk)
+            {
+                // 设备可能已丢失：重建 RenderTarget 与全部 GPU Mip；失败则无缝降级到已更新的 GDI+ 托管 Mip。
+                _ = TryRecreateTarget(_mipW[0], _mipH[0]);
+            }
+        }
+    }
+
     // ───────────────────────── Mipmap 构建 ─────────────────────────
 
     private void BuildMipPyramid(BitmapSource source)
     {
-        int srcW = Math.Max(1, source.PixelWidth);
-        int srcH = Math.Max(1, source.PixelHeight);
-        byte[] level0 = ExtractBgra32Opaque(source, out int w, out int h);
-        srcW = w;
-        srcH = h;
-        _mips[0] = CreateGdiBitmapFromBgra(level0, srcW, srcH);
-        _mipPixels[0] = level0;
-        _mipW[0] = srcW;
-        _mipH[0] = srcH;
+        var mips = new GdiBitmap[MipLevelCount];
+        var pixels = new byte[MipLevelCount][];
+        var widths = new int[MipLevelCount];
+        var heights = new int[MipLevelCount];
+        try
+        {
+            BuildMipPyramidCore(source, mips, pixels, widths, heights, out bool hasTransparency);
+            for (int i = 0; i < MipLevelCount; i++)
+            {
+                _mips[i] = mips[i];
+                _mipPixels[i] = pixels[i];
+                _mipW[i] = widths[i];
+                _mipH[i] = heights[i];
+            }
+            _sourceHasTransparency = hasTransparency;
+        }
+        catch
+        {
+            for (int i = 0; i < MipLevelCount; i++) mips[i]?.Dispose();
+            throw;
+        }
+    }
+
+    private static void BuildMipPyramidCore(BitmapSource source, GdiBitmap[] mips, byte[][] pixels, int[] widths, int[] heights, out bool hasTransparency)
+    {
+        byte[] level0 = ExtractDisplayBgra32(source, out int srcW, out int srcH, out hasTransparency);
+        mips[0] = CreateGdiBitmapFromBgra(level0, srcW, srcH);
+        pixels[0] = level0;
+        widths[0] = srcW;
+        heights[0] = srcH;
 
         for (int i = 1; i < MipLevelCount; i++)
         {
             double scale = PinMipmapPolicy.MipScales[i];
             int mw = Math.Max(1, (int)Math.Round(srcW * scale, MidpointRounding.AwayFromZero));
             int mh = Math.Max(1, (int)Math.Round(srcH * scale, MidpointRounding.AwayFromZero));
-            GdiBitmap bmp = ScaleWithGdiPlusHighQuality(_mips[0], srcW, srcH, mw, mh);
-            _mips[i] = bmp;
-            _mipW[i] = mw;
-            _mipH[i] = mh;
-            _mipPixels[i] = ReadGdiBitmapRaw(bmp, GdiPixelFormat.Format32bppArgb, forceOpaque: true);
+            GdiBitmap bmp = ScaleWithGdiPlusHighQuality(mips[0], srcW, srcH, mw, mh);
+            mips[i] = bmp;
+            widths[i] = mw;
+            heights[i] = mh;
+            pixels[i] = ReadGdiBitmapRaw(bmp, GdiPixelFormat.Format32bppArgb, forceOpaque: true);
         }
     }
 
-    private static byte[] ExtractBgra32Opaque(BitmapSource source, out int width, out int height)
+    private static byte[] ExtractDisplayBgra32(BitmapSource source, out int width, out int height, out bool hasTransparency)
     {
         BitmapSource src = source;
         if (source.Format != PixelFormats.Bgra32)
@@ -294,8 +387,55 @@ public sealed class Direct2DPinRenderer : IDisposable
         int stride = width * 4;
         byte[] pixels = new byte[stride * height];
         src.CopyPixels(pixels, stride, 0);
-        // 截屏贴图按不透明图像处理：强制 A=255，保证所有 Mip 与回退路径颜色一致。
-        for (int i = 3; i < pixels.Length; i += 4) pixels[i] = 255;
+
+        hasTransparency = false;
+        for (int i = 3; i < pixels.Length; i += 4)
+        {
+            if (pixels[i] < 255)
+            {
+                hasTransparency = true;
+                break;
+            }
+        }
+
+        if (!hasTransparency)
+        {
+            // 截屏贴图全不透明：100% 沿用原 forceOpaque 快速路径（强制 A=255），与 P0/P1 像素逐字节一致。
+            for (int i = 3; i < pixels.Length; i += 4) pixels[i] = 255;
+            return pixels;
+        }
+
+        // 含透明像素（例如多边形裁剪贴图）：把源图按 Alpha 混合到 8×8 中性棋盘格（#F0F2F5 / #DCDFE6）生成显示用不透明像素，
+        // 避免 forceOpaque 将透明区域变成纯黑块；真实透明通道仍完整保留在 PinWindow._baseImage / _image 中。
+        for (int y = 0; y < height; y++)
+        {
+            int row = y * stride;
+            int tileRow = y / CheckerTileSize;
+            for (int x = 0; x < width; x++)
+            {
+                int i = row + x * 4;
+                byte alpha = pixels[i + 3];
+                byte[] checker = ((tileRow + x / CheckerTileSize) & 1) == 0 ? CheckerLightBgr : CheckerDarkBgr;
+                if (alpha == 255)
+                {
+                    pixels[i + 3] = 255;
+                    continue;
+                }
+                if (alpha == 0)
+                {
+                    pixels[i] = checker[0];
+                    pixels[i + 1] = checker[1];
+                    pixels[i + 2] = checker[2];
+                    pixels[i + 3] = 255;
+                    continue;
+                }
+                int inverse = 255 - alpha;
+                pixels[i] = (byte)((pixels[i] * alpha + checker[0] * inverse + 127) / 255);
+                pixels[i + 1] = (byte)((pixels[i + 1] * alpha + checker[1] * inverse + 127) / 255);
+                pixels[i + 2] = (byte)((pixels[i + 2] * alpha + checker[2] * inverse + 127) / 255);
+                pixels[i + 3] = 255;
+            }
+        }
         return pixels;
     }
 

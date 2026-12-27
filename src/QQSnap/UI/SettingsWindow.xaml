@@ -25,7 +25,7 @@
         <SolidColorBrush x:Key="DangerBrush" Color="#FFE5484D"/>
 
         <Style x:Key="FieldTextBoxStyle" TargetType="{x:Type TextBox}">
-            <Setter Property="Height" Value="38"/>
+            <Setter Property="Height" Value="36"/>
             <Setter Property="Padding" Value="12,0"/>
             <Setter Property="FontSize" Value="13"/>
             <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}"/>
@@ -66,7 +66,7 @@
         </Style>
 
         <Style x:Key="PrimaryButtonStyle" TargetType="{x:Type Button}">
-            <Setter Property="Height" Value="38"/>
+            <Setter Property="Height" Value="36"/>
             <Setter Property="MinWidth" Value="92"/>
             <Setter Property="Padding" Value="20,0"/>
             <Setter Property="FontSize" Value="13"/>
@@ -98,7 +98,7 @@
         </Style>
 
         <Style x:Key="SecondaryButtonStyle" TargetType="{x:Type Button}">
-            <Setter Property="Height" Value="38"/>
+            <Setter Property="Height" Value="36"/>
             <Setter Property="MinWidth" Value="76"/>
             <Setter Property="Padding" Value="16,0"/>
             <Setter Property="FontSize" Value="13"/>
@@ -166,7 +166,7 @@
         </Style>
 
         <Style x:Key="FieldComboBoxStyle" TargetType="{x:Type ComboBox}">
-            <Setter Property="Height" Value="38"/>
+            <Setter Property="Height" Value="36"/>
             <Setter Property="FontSize" Value="13"/>
             <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}"/>
             <Setter Property="Background" Value="White"/>
@@ -195,7 +195,7 @@
     </Window.Resources>
 
     <Border x:Name="WindowCard"
-            Margin="14"
+            Margin="12"
             Background="{StaticResource SurfaceBrush}"
             CornerRadius="14"
             BorderBrush="#FFE1E5EB"
@@ -212,7 +212,7 @@
             </Grid.RowDefinitions>
 
             <!-- 自绘标题栏：可拖拽移动；右侧关闭等同取消 -->
-            <Grid Grid.Row="0" Height="54" Background="Transparent" MouseLeftButtonDown="TitleBar_MouseLeftButtonDown">
+            <Grid Grid.Row="0" Height="50" Background="Transparent" MouseLeftButtonDown="TitleBar_MouseLeftButtonDown">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/>
@@ -228,9 +228,10 @@
                 <Button x:Name="TitleCloseButton" Grid.Column="2" Style="{StaticResource IconButtonStyle}" Content="✕" Margin="0,0,12,0" VerticalAlignment="Center" Click="CancelButton_Click" ToolTip="取消并关闭" Focusable="False"/>
             </Grid>
 
-            <StackPanel Grid.Row="1" Margin="20,0,20,0">
+            <ScrollViewer x:Name="ContentScrollViewer" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                <StackPanel Margin="20,0,20,0">
                 <!-- 全局热键：截图热键 + 贴图热键 -->
-                <Border Background="White" CornerRadius="10" BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1" Padding="16,12">
+                <Border Background="White" CornerRadius="10" BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1" Padding="16,10">
                     <StackPanel>
                         <TextBlock Text="全局热键" Style="{StaticResource SectionTitleStyle}"/>
                         <TextBlock Style="{StaticResource HintStyle}" TextWrapping="Wrap" Margin="0,3,0,8"
@@ -243,12 +244,12 @@
                             </Grid.ColumnDefinitions>
                             <TextBox x:Name="HotkeyBox" Grid.Column="0" Style="{StaticResource FieldTextBoxStyle}"
                                      IsReadOnly="True" IsReadOnlyCaretVisible="False" IsUndoEnabled="False"
-                                     Cursor="Hand" Height="42" FontSize="16" FontWeight="SemiBold"
+                                     Cursor="Hand" Height="40" FontSize="16" FontWeight="SemiBold"
                                      PreviewKeyDown="HotkeyBox_PreviewKeyDown"
                                      GotKeyboardFocus="HotkeyBox_GotKeyboardFocus"
                                      LostKeyboardFocus="HotkeyBox_LostKeyboardFocus"/>
                             <Button x:Name="ResetHotkeyButton" Grid.Column="1" Style="{StaticResource SecondaryButtonStyle}"
-                                    Content="恢复默认" Height="42" Padding="16,0" Margin="10,0,0,0" Click="ResetHotkeyButton_Click"/>
+                                    Content="恢复默认" Height="40" Padding="16,0" Margin="10,0,0,0" Click="ResetHotkeyButton_Click"/>
                         </Grid>
                         <TextBlock x:Name="HotkeyHintText" Style="{StaticResource HintStyle}" Margin="2,6,0,0" TextWrapping="Wrap" Text="点击输入框后直接按下组合键，例如 Ctrl + Alt + A、Alt + Q 或 F1"/>
 
@@ -262,12 +263,12 @@
                             </Grid.ColumnDefinitions>
                             <TextBox x:Name="PinHotkeyBox" Grid.Column="0" Style="{StaticResource FieldTextBoxStyle}"
                                      IsReadOnly="True" IsReadOnlyCaretVisible="False" IsUndoEnabled="False"
-                                     Cursor="Hand" Height="42" FontSize="16" FontWeight="SemiBold"
+                                     Cursor="Hand" Height="40" FontSize="16" FontWeight="SemiBold"
                                      PreviewKeyDown="PinHotkeyBox_PreviewKeyDown"
                                      GotKeyboardFocus="PinHotkeyBox_GotKeyboardFocus"
                                      LostKeyboardFocus="PinHotkeyBox_LostKeyboardFocus"/>
                             <Button x:Name="ResetPinHotkeyButton" Grid.Column="1" Style="{StaticResource SecondaryButtonStyle}"
-                                    Content="恢复默认" Height="42" Padding="16,0" Margin="10,0,0,0" Click="ResetPinHotkeyButton_Click"/>
+                                    Content="恢复默认" Height="40" Padding="16,0" Margin="10,0,0,0" Click="ResetPinHotkeyButton_Click"/>
                         </Grid>
                         <TextBlock x:Name="PinHotkeyHintText" Style="{StaticResource HintStyle}" Margin="2,6,0,0" TextWrapping="Wrap"
                                    Text="点击输入框后直接按下组合键，例如 Ctrl + Alt + P、Alt + Q 或 F3；与截图热键不能相同。"/>
@@ -275,7 +276,7 @@
                 </Border>
 
                 <!-- 保存与输出 -->
-                <Border Background="White" CornerRadius="10" BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1" Padding="16,12" Margin="0,10,0,0">
+                <Border Background="White" CornerRadius="10" BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1" Padding="16,10" Margin="0,6,0,0">
                     <StackPanel>
                         <TextBlock Text="保存与输出" Style="{StaticResource SectionTitleStyle}"/>
                         <TextBlock Text="默认保存目录" Style="{StaticResource FieldLabelStyle}" Margin="0,10,0,5"/>
@@ -285,7 +286,7 @@
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <TextBox x:Name="DirectoryTextBox" Grid.Column="0" Style="{StaticResource FieldTextBoxStyle}"/>
-                            <Button x:Name="BrowseButton" Grid.Column="1" Style="{StaticResource SecondaryButtonStyle}" Content="浏览..." Height="38" Margin="10,0,0,0" Click="BrowseButton_Click"/>
+                            <Button x:Name="BrowseButton" Grid.Column="1" Style="{StaticResource SecondaryButtonStyle}" Content="浏览..." Height="36" Margin="10,0,0,0" Click="BrowseButton_Click"/>
                         </Grid>
                         <Grid Margin="0,12,0,0">
                             <Grid.ColumnDefinitions>
@@ -315,7 +316,7 @@
                 </Border>
 
                 <!-- 外观主题 -->
-                <Border Background="White" CornerRadius="10" BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1" Padding="16,12" Margin="0,10,0,0">
+                <Border Background="White" CornerRadius="10" BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1" Padding="16,10" Margin="0,6,0,0">
                     <StackPanel>
                         <TextBlock Text="外观" Style="{StaticResource SectionTitleStyle}"/>
                         <TextBlock Text="外观主题" Style="{StaticResource FieldLabelStyle}" Margin="0,10,0,5"/>
@@ -330,7 +331,7 @@
                 </Border>
 
                 <!-- 启动 -->
-                <Border Background="White" CornerRadius="10" BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1" Padding="16,12" Margin="0,10,0,0">
+                <Border Background="White" CornerRadius="10" BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1" Padding="16,10" Margin="0,6,0,0">
                     <StackPanel>
                         <TextBlock Text="启动" Style="{StaticResource SectionTitleStyle}"/>
                         <CheckBox x:Name="LaunchAtStartupCheckBox" Content="开机自动启动" FontSize="13" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,10,0,0" VerticalContentAlignment="Center"/>
@@ -339,11 +340,42 @@
                     </StackPanel>
                 </Border>
 
+                <!-- OCR 与长截图 -->
+                <Border Background="White" CornerRadius="10" BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1" Padding="16,8" Margin="0,6,0,0">
+                    <StackPanel>
+                        <TextBlock Text="OCR 与长截图" Style="{StaticResource SectionTitleStyle}"/>
+                        <Grid Margin="0,8,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="1.35*"/>
+                                <ColumnDefinition Width="10"/>
+                                <ColumnDefinition Width="0.95*"/>
+                                <ColumnDefinition Width="10"/>
+                                <ColumnDefinition Width="1.1*"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="OCR 默认语言" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,5"/>
+                                <ComboBox x:Name="OcrLanguageComboBox" Style="{StaticResource FieldComboBoxStyle}" Height="36" Padding="8,0" ToolTip="离线文字识别的默认语言；自动表示跟随系统语言"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="长截图最大高度" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,5"/>
+                                <ComboBox x:Name="ScrollMaxHeightComboBox" Style="{StaticResource FieldComboBoxStyle}" Height="36" Padding="8,0" IsEditable="True" SelectionChanged="ScrollOptionComboBox_SelectionChanged" ToolTip="预设 15000 / 30000 / 45000 / 60000 px，可输入自定义整数（范围 2000–60000）"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="4">
+                                <TextBlock Text="滚动步进间隔" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,5"/>
+                                <ComboBox x:Name="ScrollStepDelayComboBox" Style="{StaticResource FieldComboBoxStyle}" Height="36" Padding="8,0" IsEditable="True" SelectionChanged="ScrollOptionComboBox_SelectionChanged" ToolTip="预设 160 / 240 / 360 / 500 ms，可输入自定义整数（范围 80–1000）"/>
+                            </StackPanel>
+                        </Grid>
+                        <TextBlock Style="{StaticResource HintStyle}" TextWrapping="Wrap" Margin="0,4,0,0"
+                                   Text="步进间隔越小滚动越快；长截图超过最大高度会停止；支持直接输入自定义数值。"/>
+                    </StackPanel>
+                </Border>
+
                 <TextBlock x:Name="ErrorText" Foreground="{StaticResource DangerBrush}" FontSize="12" TextWrapping="Wrap" Margin="4,8,4,0" Visibility="Collapsed"/>
-            </StackPanel>
+                </StackPanel>
+            </ScrollViewer>
 
             <!-- 底部操作栏 -->
-            <Border Grid.Row="2" BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="0,1,0,0" Padding="20,12,20,14">
+            <Border Grid.Row="2" BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="0,1,0,0" Padding="20,10,20,12">
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                     <Button x:Name="CancelButton" Style="{StaticResource SecondaryButtonStyle}" Content="取消" IsCancel="True" MinWidth="88" Click="CancelButton_Click"/>
                     <Button x:Name="SaveButton" Style="{StaticResource PrimaryButtonStyle}" Content="保存" IsDefault="True" MinWidth="96" Margin="10,0,0,0" Click="SaveButton_Click"/>

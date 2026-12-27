@@ -51,6 +51,20 @@ internal static partial class Program
         Run("CaptureOverlayWindow.P0FeaturesSta", TestCaptureOverlayP0FeaturesSta);
         Run("PinWindow.P0HoverBarAndThemeSta", TestPinWindowP0HoverBarAndThemeSta);
         Run("SettingsWindow.ThemeModeSta", TestSettingsWindowThemeModeSta);
+        Run("OcrTextFormatter.CjkEnglishPunctuationAndDocument", TestOcrTextFormatter);
+        Run("WindowsOcrService.RealOfflineRecognitionScaleAndZeroLeak", TestWindowsOcrRealScaleAndLeak);
+        Run("VerticalImageStitcher.MultiStepStickyBarsAndEdgeCases", TestVerticalImageStitcherCases);
+        Run("ScrollCaptureDriver.AutoManualPauseCancelAndCallbackSafety", TestScrollCaptureDriver);
+        Run("AppSettings.P1PersistenceBackwardCompatibility", TestAppSettingsP1Persistence);
+        Run("CaptureOverlayWindow.P1OcrAndScrollActionsSta", TestCaptureOverlayP1ActionsSta);
+        Run("OcrResultWindow.RealOcrThemeCopyExportAndSwitchLangSta", TestOcrResultWindowSta);
+        Run("ScrollCaptureWindowAndPinOcr.EndToEndSta", TestScrollWindowAndPinOcrSta);
+        Run("PolygonSelectionPolicy.SimplifyAreaPointInAndFlatten", TestPolygonSelectionPolicyP2);
+        Run("AnnotationRenderer.PolygonTransparentClipAndLocalComposite", TestAnnotationRendererPolygonClipAndLocalCompositeP2);
+        Run("PinQuickAnnotateBarWindow.NonActivatingThemeAndPositioningSta", TestPinQuickAnnotateBarP2Sta);
+        Run("CaptureOverlayWindow.P2PolygonFreeformAndTransparentExportSta", TestCaptureOverlayP2PolygonSta);
+        Run("PinWindow.P2QuickAnnotateAndTransparentDisplaySta", TestPinWindowP2QuickAnnotateSta);
+        Run("PinWindow.P2QuickAnnotateToFullSecondaryEditRoundtripSta", TestPinWindowP2QuickToSecondaryEditRoundtripSta);
 
         Console.WriteLine($"\n=== QQSnap Test Summary: {_passed} passed, {_failed} failed ===");
         return _failed == 0 ? 0 : 1;

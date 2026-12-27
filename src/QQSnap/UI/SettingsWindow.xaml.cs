@@ -6,11 +6,13 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using QQSnap.Models;
+using QQSnap.Services;
 using IOPath = System.IO.Path;
 using WpfColor = System.Windows.Media.Color;
 using WpfKeyEventArgs = System.Windows.Input.KeyEventArgs;
 using WpfMouseButtonEventArgs = System.Windows.Input.MouseButtonEventArgs;
 using WpfTextBox = System.Windows.Controls.TextBox;
+using WpfComboBox = System.Windows.Controls.ComboBox;
 
 namespace QQSnap.UI;
 
@@ -24,6 +26,12 @@ public partial class SettingsWindow : Window
     private static readonly SolidColorBrush HintSuccessBrush = new(WpfColor.FromRgb(0x0B, 0x8F, 0xC5));
     private static readonly SolidColorBrush HintErrorBrush = new(WpfColor.FromRgb(0xE5, 0x48, 0x4D));
 
+    private const string AutoOcrLanguageTag = "auto";
+    private static readonly int[] DefaultScrollMaxHeightPresets = { 15000, 30000, 45000, 60000 };
+    private static readonly string[] ScrollMaxHeightLabels = { "15000 px", "30000 px", "45000 px", "60000 px" };
+    private static readonly int[] DefaultScrollStepDelayPresets = { 160, 240, 360, 500 };
+    private static readonly string[] ScrollStepDelayLabels = { "160 ms（快速）", "240 ms（均衡）", "360 ms（稳定）", "500 ms（慢速）" };
+
     private readonly AppSettings _original;
     private HotkeyModifiers _hotkeyModifiers;
     private int _hotkeyVirtualKey;
@@ -33,7 +41,7 @@ public partial class SettingsWindow : Window
     /// <summary>点击「保存」后的新配置；取消或直接关闭窗口时为 null。</summary>
     public AppSettings? UpdatedSettings { get; private set; }
 
-    public SettingsWindow(AppSettings currentSettings)
+    public SettingsWindow(AppSettings currentSettings, IReadOnlyList<OcrLanguageOption>? availableOcrLanguages = null)
     {
         ArgumentNullException.ThrowIfNull(currentSettings);
         _original = currentSettings.Clone();
@@ -42,6 +50,11 @@ public partial class SettingsWindow : Window
         _pinHotkeyModifiers = _original.PinHotkeyModifiers;
         _pinHotkeyVirtualKey = _original.PinHotkeyVirtualKey;
         InitializeComponent();
+        // 窗口内容区以外的固定高度（自绘标题栏、外边距与底部操作栏）共 136 DIP；
+        // 按工作区高度扣除固定开销，1080p 100% 可一屏完整展示，更小/高缩放工作区自动出现滚动条且窗口不越界。
+        ContentScrollViewer.MaxHeight = Math.Max(220, SystemParameters.WorkArea.Height - 136);
+        PopulateOcrLanguages(availableOcrLanguages);
+        PopulateScrollOptionCombos();
         LoadFromSettings(_original);
     }
 
@@ -66,6 +79,222 @@ public partial class SettingsWindow : Window
             _ => 0
         };
         LaunchAtStartupCheckBox.IsChecked = settings.LaunchAtStartup;
+        SelectOcrLanguage(settings.OcrLanguageTag);
+        SetScrollMaxHeightValue(settings.ScrollCaptureMaxHeight);
+        SetScrollStepDelayValue(settings.ScrollCaptureStepDelayMs);
+    }
+
+    // ───────────────────────── OCR 与长截图选项 ─────────────────────────
+
+    private void PopulateOcrLanguages(IReadOnlyList<OcrLanguageOption>? availableOcrLanguages)
+    {
+        IReadOnlyList<OcrLanguageOption> options;
+        if (availableOcrLanguages is not null)
+        {
+            options = availableOcrLanguages;
+        }
+        else
+        {
+            try
+            {
+                options = new WindowsOcrService().GetAvailableLanguages() ?? Array.Empty<OcrLanguageOption>();
+            }
+            catch (Exception)
+            {
+                // 系统 OCR 语言列表不可用时仍保留「自动」，不阻断设置窗口打开。
+                options = Array.Empty<OcrLanguageOption>();
+            }
+        }
+
+        OcrLanguageComboBox.Items.Clear();
+        OcrLanguageComboBox.Items.Add(new ComboBoxItem
+        {
+            Content = "自动（跟随系统语言）",
+            Tag = AutoOcrLanguageTag,
+            ToolTip = "自动判断图片语言；识别不准时可手动指定语言"
+        });
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { AutoOcrLanguageTag };
+        foreach (OcrLanguageOption option in options)
+        {
+            if (option is null)
+            {
+                continue;
+            }
+            string tag = option.LanguageTag?.Trim() ?? string.Empty;
+            if (tag.Length == 0 || !seen.Add(tag))
+            {
+                continue;
+            }
+            string displayName = string.IsNullOrWhiteSpace(option.DisplayName) ? tag : option.DisplayName.Trim();
+            OcrLanguageComboBox.Items.Add(new ComboBoxItem
+            {
+                Content = displayName,
+                Tag = tag,
+                ToolTip = tag
+            });
+        }
+    }
+
+    private void SelectOcrLanguage(string? languageTag)
+    {
+        string tag = AppSettings.NormalizeOcrLanguageTag(languageTag);
+        int selectedIndex = -1;
+        for (int i = 0; i < OcrLanguageComboBox.Items.Count; i++)
+        {
+            if (OcrLanguageComboBox.Items[i] is ComboBoxItem { Tag: string itemTag } &&
+                string.Equals(itemTag, tag, StringComparison.OrdinalIgnoreCase))
+            {
+                selectedIndex = i;
+                break;
+            }
+        }
+        if (selectedIndex < 0)
+        {
+            // 当前配置的语言不在系统列表里：补一条显示项，保证保存时不丢失原配置。
+            OcrLanguageComboBox.Items.Add(new ComboBoxItem
+            {
+                Content = tag,
+                Tag = tag,
+                ToolTip = tag
+            });
+            selectedIndex = OcrLanguageComboBox.Items.Count - 1;
+        }
+        OcrLanguageComboBox.SelectedIndex = selectedIndex;
+    }
+
+    private void PopulateScrollOptionCombos()
+    {
+        ScrollMaxHeightComboBox.Items.Clear();
+        foreach (string label in ScrollMaxHeightLabels)
+        {
+            ScrollMaxHeightComboBox.Items.Add(label);
+        }
+        ScrollStepDelayComboBox.Items.Clear();
+        foreach (string label in ScrollStepDelayLabels)
+        {
+            ScrollStepDelayComboBox.Items.Add(label);
+        }
+    }
+
+    private void SetScrollMaxHeightValue(int value)
+    {
+        SetEditableComboValue(ScrollMaxHeightComboBox, FormatMaxHeightDisplay(value), FindPresetIndex(DefaultScrollMaxHeightPresets, value));
+    }
+
+    private void SetScrollStepDelayValue(int value)
+    {
+        SetEditableComboValue(ScrollStepDelayComboBox, FormatStepDelayDisplay(value), FindPresetIndex(DefaultScrollStepDelayPresets, value));
+    }
+
+    private static void SetEditableComboValue(WpfComboBox comboBox, string text, int presetIndex)
+    {
+        comboBox.SelectedIndex = presetIndex;
+        comboBox.Text = text;
+    }
+
+    private static int FindPresetIndex(int[] presets, int value)
+    {
+        for (int i = 0; i < presets.Length; i++)
+        {
+            if (presets[i] == value)
+            {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static string FormatMaxHeightDisplay(int value)
+    {
+        int index = FindPresetIndex(DefaultScrollMaxHeightPresets, value);
+        return index >= 0 ? ScrollMaxHeightLabels[index] : value.ToString(CultureInfo.InvariantCulture) + " px";
+    }
+
+    private static string FormatStepDelayDisplay(int value)
+    {
+        int index = FindPresetIndex(DefaultScrollStepDelayPresets, value);
+        return index >= 0 ? ScrollStepDelayLabels[index] : value.ToString(CultureInfo.InvariantCulture) + " ms";
+    }
+
+    private void ScrollOptionComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        // 选中预设项时同步可编辑文本，保证程序化选择与用户下拉选择行为一致。
+        if (ReferenceEquals(sender, ScrollMaxHeightComboBox))
+        {
+            int index = ScrollMaxHeightComboBox.SelectedIndex;
+            if (index >= 0 && index < ScrollMaxHeightLabels.Length)
+            {
+                ScrollMaxHeightComboBox.Text = ScrollMaxHeightLabels[index];
+            }
+        }
+        else if (ReferenceEquals(sender, ScrollStepDelayComboBox))
+        {
+            int index = ScrollStepDelayComboBox.SelectedIndex;
+            if (index >= 0 && index < ScrollStepDelayLabels.Length)
+            {
+                ScrollStepDelayComboBox.Text = ScrollStepDelayLabels[index];
+            }
+        }
+    }
+
+    /// <summary>
+    /// 解析可编辑下拉框里的整数：支持千分位逗号、正负号、可选 px / ms 单位及「240 ms（均衡）」式备注。
+    /// 超大值饱和到 int 范围，随后由调用方按业务上下限 clamp。
+    /// </summary>
+    private static bool TryParseSettingInteger(string? text, out int value)
+    {
+        value = 0;
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+        string trimmed = text.Trim().Replace(",", string.Empty);
+        int index = 0;
+        int sign = 1;
+        if (trimmed[0] == '-' || trimmed[0] == '+')
+        {
+            sign = trimmed[0] == '-' ? -1 : 1;
+            index = 1;
+        }
+        int digitStart = index;
+        while (index < trimmed.Length && trimmed[index] is >= '0' and <= '9')
+        {
+            index++;
+        }
+        if (index == digitStart)
+        {
+            return false;
+        }
+
+        string numberPart = trimmed.Substring(digitStart, index - digitStart);
+        long magnitude = long.MaxValue;
+        if (long.TryParse(numberPart, NumberStyles.None, CultureInfo.InvariantCulture, out long parsed))
+        {
+            magnitude = parsed;
+        }
+        long signedValue = sign < 0 ? -magnitude : magnitude;
+        value = signedValue > int.MaxValue ? int.MaxValue : signedValue < int.MinValue ? int.MinValue : (int)signedValue;
+
+        string suffix = trimmed.Substring(index).Trim();
+        if (suffix.Length == 0)
+        {
+            return true;
+        }
+        if (!suffix.StartsWith("px", StringComparison.OrdinalIgnoreCase) &&
+            !suffix.StartsWith("ms", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        if (suffix.Length > 2)
+        {
+            char next = suffix[2];
+            if (!char.IsWhiteSpace(next) && next != '（' && next != '(')
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     // ───────────────────────── 热键录制 ─────────────────────────
@@ -318,6 +547,43 @@ public partial class SettingsWindow : Window
             return;
         }
 
+        string maxHeightText = ScrollMaxHeightComboBox.Text;
+        if (string.IsNullOrWhiteSpace(maxHeightText) &&
+            ScrollMaxHeightComboBox.SelectedIndex >= 0 &&
+            ScrollMaxHeightComboBox.SelectedIndex < ScrollMaxHeightLabels.Length)
+        {
+            maxHeightText = ScrollMaxHeightLabels[ScrollMaxHeightComboBox.SelectedIndex];
+        }
+        if (!TryParseSettingInteger(maxHeightText, out int rawMaxHeight))
+        {
+            ShowError("长截图最大高度请输入合法整数（范围 2000–60000 px）。");
+            ScrollMaxHeightComboBox.Focus();
+            return;
+        }
+        int scrollCaptureMaxHeight = Math.Clamp(rawMaxHeight, 2000, 60000);
+
+        string stepDelayText = ScrollStepDelayComboBox.Text;
+        if (string.IsNullOrWhiteSpace(stepDelayText) &&
+            ScrollStepDelayComboBox.SelectedIndex >= 0 &&
+            ScrollStepDelayComboBox.SelectedIndex < ScrollStepDelayLabels.Length)
+        {
+            stepDelayText = ScrollStepDelayLabels[ScrollStepDelayComboBox.SelectedIndex];
+        }
+        if (!TryParseSettingInteger(stepDelayText, out int rawStepDelay))
+        {
+            ShowError("滚动步进间隔请输入合法整数（范围 80–1000 ms）。");
+            ScrollStepDelayComboBox.Focus();
+            return;
+        }
+        int scrollCaptureStepDelayMs = Math.Clamp(rawStepDelay, 80, 1000);
+
+        string ocrLanguageTag = AutoOcrLanguageTag;
+        if (OcrLanguageComboBox.SelectedItem is ComboBoxItem { Tag: string selectedLanguageTag } &&
+            !string.IsNullOrWhiteSpace(selectedLanguageTag))
+        {
+            ocrLanguageTag = selectedLanguageTag.Trim();
+        }
+
         SaveImageFormat saveFormat = SaveFormatComboBox.SelectedIndex switch
         {
             1 => SaveImageFormat.Jpeg,
@@ -342,7 +608,10 @@ public partial class SettingsWindow : Window
             DefaultSaveFormat = saveFormat,
             ColorCopyFormat = colorFormat,
             ThemeMode = themeMode,
-            LaunchAtStartup = LaunchAtStartupCheckBox.IsChecked == true
+            LaunchAtStartup = LaunchAtStartupCheckBox.IsChecked == true,
+            OcrLanguageTag = ocrLanguageTag,
+            ScrollCaptureMaxHeight = scrollCaptureMaxHeight,
+            ScrollCaptureStepDelayMs = scrollCaptureStepDelayMs
         };
         CloseWithDialogResult(true);
     }

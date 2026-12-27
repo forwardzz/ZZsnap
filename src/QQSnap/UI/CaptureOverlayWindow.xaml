@@ -153,6 +153,59 @@
             </Setter>
         </Style>
 
+
+        <!-- 形状模式切换按钮：紧凑胶囊，Tag=Active 品牌蓝；颜色随主题 DynamicResource 刷新 -->
+        <Style x:Key="ShapeModeButtonStyle" TargetType="{x:Type Button}">
+            <Setter Property="Height" Value="26" />
+            <Setter Property="Padding" Value="10,0" />
+            <Setter Property="Margin" Value="0" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource ToolForegroundBrush}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="FontFamily" Value="Segoe UI, Microsoft YaHei UI" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="SnapsToDevicePixels" Value="True" />
+            <Setter Property="Tag" Value="Normal" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="{x:Type Button}">
+                        <Border x:Name="Bg"
+                                Background="{TemplateBinding Background}"
+                                CornerRadius="12"
+                                SnapsToDevicePixels="True">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="Tag" Value="Active">
+                                <Setter TargetName="Bg" Property="Background" Value="{DynamicResource AccentBrush}" />
+                                <Setter Property="Foreground" Value="#FFFFFFFF" />
+                            </Trigger>
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsMouseOver" Value="True" />
+                                    <Condition Property="Tag" Value="Normal" />
+                                </MultiTrigger.Conditions>
+                                <Setter TargetName="Bg" Property="Background" Value="{DynamicResource ToolHoverBrush}" />
+                            </MultiTrigger>
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsMouseOver" Value="True" />
+                                    <Condition Property="Tag" Value="Active" />
+                                </MultiTrigger.Conditions>
+                                <Setter TargetName="Bg" Property="Background" Value="{DynamicResource AccentHoverBrush}" />
+                            </MultiTrigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter Property="Opacity" Value="0.72" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <!-- 二级选项：粗细 / 马赛克 / 字号圆点按钮 -->
         <Style x:Key="OptionDotButtonStyle" TargetType="{x:Type Button}">
             <Setter Property="Width" Value="28" />
@@ -1036,6 +1089,38 @@
                            FontSize="11.5"
                            FontWeight="SemiBold"
                            FontFamily="Segoe UI, Microsoft YaHei UI" />
+            </Border>
+
+            <!-- P2 自由选区形状切换胶囊：仅普通截图未确立选区时显示，顶部居中；确立后隐藏以免干扰标注 -->
+            <Border x:Name="ShapeModeCapsule"
+                    Visibility="Collapsed"
+                    Background="{DynamicResource CardBackgroundBrush}"
+                    BorderBrush="{DynamicResource CardBorderBrush}"
+                    BorderThickness="1"
+                    CornerRadius="15"
+                    Padding="4,2"
+                    Cursor="Arrow"
+                    SnapsToDevicePixels="True">
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="10" ShadowDepth="2" Direction="270" Opacity="0.32" Color="#000000" />
+                </Border.Effect>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="ShapeRectangleButton"
+                            Style="{StaticResource ShapeModeButtonStyle}"
+                            Content="矩形 (R)"
+                            AutomationProperties.Name="矩形 (R)"
+                            Click="OnShapeModeButtonClick" />
+                    <Button x:Name="ShapePolygonButton"
+                            Style="{StaticResource ShapeModeButtonStyle}"
+                            Content="多边形 (P)"
+                            AutomationProperties.Name="多边形 (P)"
+                            Click="OnShapeModeButtonClick" />
+                    <Button x:Name="ShapeFreeformButton"
+                            Style="{StaticResource ShapeModeButtonStyle}"
+                            Content="套索 (F)"
+                            AutomationProperties.Name="套索 (F)"
+                            Click="OnShapeModeButtonClick" />
+                </StackPanel>
             </Border>
         </Canvas>
     </Grid>

@@ -97,6 +97,107 @@ public sealed class ScreenCaptureService : IScreenCaptureService
         return result;
     }
 
+    public CapturedFramePixels CaptureRegionPixels(PhysicalRect virtualRegion)
+    {
+        int width = virtualRegion.Width;
+        int height = virtualRegion.Height;
+        if (width <= 0 || height <= 0)
+            throw new ArgumentOutOfRangeException(nameof(virtualRegion), "抓取区域的宽高必须大于 0。");
+
+        long strideLong = (long)width * 4;
+        long bufferLengthLong = strideLong * height;
+        if (strideLong > int.MaxValue || bufferLengthLong > int.MaxValue)
+            throw new ArgumentOutOfRangeException(nameof(virtualRegion), "抓取区域过大，无法分配像素缓冲区。");
+
+        int stride = (int)strideLong;
+        byte[] bgraPixels = new byte[(int)bufferLengthLong];
+        CaptureRegionPixelsCore(virtualRegion.X, virtualRegion.Y, width, height, stride, bgraPixels);
+        return new CapturedFramePixels(width, height, stride, bgraPixels);
+    }
+
+    /// <summary>
+    /// 直接把虚拟桌面指定物理矩形 BitBlt 到 top-down 32bpp BGRA DIB Section，只拷贝目标区域像素。
+    /// DIB 内存由 CreateDIBSection 的 ppvBits 提供，无需 GetDIBits 二次转换；所有 GDI 句柄在 finally 中释放。
+    /// </summary>
+    private static void CaptureRegionPixelsCore(int virtualX, int virtualY, int width, int height, int stride, byte[] buffer)
+    {
+        IntPtr screenDc = IntPtr.Zero;
+        IntPtr memoryDc = IntPtr.Zero;
+        IntPtr hBitmap = IntPtr.Zero;
+        IntPtr previousBitmap = IntPtr.Zero;
+        IntPtr dibBits = IntPtr.Zero;
+        try
+        {
+            screenDc = NativeMethods.GetDC(IntPtr.Zero);
+            if (screenDc == IntPtr.Zero)
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "无法获取屏幕设备上下文（GetDC 失败）。");
+
+            memoryDc = NativeMethods.CreateCompatibleDC(screenDc);
+            if (memoryDc == IntPtr.Zero)
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "无法创建内存设备上下文（CreateCompatibleDC 失败）。");
+
+            var bitmapInfo = new NativeMethods.BITMAPINFO();
+            bitmapInfo.bmiHeader.biSize = (uint)Marshal.SizeOf<NativeMethods.BITMAPINFOHEADER>();
+            bitmapInfo.bmiHeader.biWidth = width;
+            bitmapInfo.bmiHeader.biHeight = -height; // 负高度 = top-down，ppvBits 第 0 行即选区顶行
+            bitmapInfo.bmiHeader.biPlanes = 1;
+            bitmapInfo.bmiHeader.biBitCount = 32;
+            bitmapInfo.bmiHeader.biCompression = NativeMethods.BI_RGB;
+            bitmapInfo.bmiHeader.biSizeImage = (uint)((long)stride * height);
+            bitmapInfo.bmiHeader.biClrUsed = 0;
+            bitmapInfo.bmiHeader.biClrImportant = 0;
+
+            hBitmap = CreateDIBSection(screenDc, ref bitmapInfo, NativeMethods.DIB_RGB_COLORS, out dibBits, IntPtr.Zero, 0);
+            if (hBitmap == IntPtr.Zero || dibBits == IntPtr.Zero)
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "无法创建 DIBSection（CreateDIBSection 失败）。");
+
+            IntPtr selectResult = NativeMethods.SelectObject(memoryDc, hBitmap);
+            if (selectResult == IntPtr.Zero || selectResult == new IntPtr(-1))
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "无法将位图选入内存设备上下文（SelectObject 失败）。");
+            previousBitmap = selectResult;
+
+            // 源坐标可为负（多屏虚拟桌面原点不在主屏左上角）；CAPTUREBLT 将分层/半透明窗口一并入画。
+            bool blitted = NativeMethods.BitBlt(
+                memoryDc, 0, 0, width, height, screenDc, virtualX, virtualY, NativeMethods.SRCCOPY | NativeMethods.CAPTUREBLT);
+            if (!blitted)
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "抓取选区像素失败（BitBlt 失败）。");
+
+            IntPtr restoreResult = NativeMethods.SelectObject(memoryDc, previousBitmap);
+            if (restoreResult == IntPtr.Zero || restoreResult == new IntPtr(-1))
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "恢复内存设备上下文原位图失败（SelectObject 失败）。");
+            previousBitmap = IntPtr.Zero;
+
+            // 确保 GDI 批处理已提交后再读取 DIB 内存；BitmapSource 不直接引用该非托管内存。
+            _ = GdiFlush();
+            Marshal.Copy(dibBits, buffer, 0, buffer.Length);
+            MakeOpaqueAlpha(buffer);
+        }
+        finally
+        {
+            if (previousBitmap != IntPtr.Zero && memoryDc != IntPtr.Zero)
+                NativeMethods.SelectObject(memoryDc, previousBitmap);
+            if (hBitmap != IntPtr.Zero)
+                NativeMethods.DeleteObject(hBitmap);
+            if (memoryDc != IntPtr.Zero)
+                NativeMethods.DeleteDC(memoryDc);
+            if (screenDc != IntPtr.Zero)
+                NativeMethods.ReleaseDC(IntPtr.Zero, screenDc);
+        }
+    }
+
+    [DllImport("gdi32.dll", EntryPoint = "CreateDIBSection", SetLastError = true)]
+    private static extern IntPtr CreateDIBSection(
+        IntPtr hdc,
+        ref NativeMethods.BITMAPINFO pbmi,
+        uint usage,
+        out IntPtr ppvBits,
+        IntPtr hSection,
+        uint offset);
+
+    [DllImport("gdi32.dll", EntryPoint = "GdiFlush", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GdiFlush();
+
     /// <summary>把虚拟桌面捕获到调用方提供的 top-down 32bpp BGRA 缓冲区；所有 GDI 句柄在 finally 中释放。</summary>
     private static void CaptureDesktopPixels(int virtualX, int virtualY, int width, int height, int stride, byte[] buffer)
     {

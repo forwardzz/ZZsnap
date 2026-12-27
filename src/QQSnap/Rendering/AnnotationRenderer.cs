@@ -143,6 +143,84 @@ public static class AnnotationRenderer
     }
 
     /// <summary>
+    /// 从原始桌面捕获裁剪出选区，并把标注以 1:1 物理像素烘焙进最终位图。
+    /// polygonClipImagePoints 为空或少于 3 点时直接委托原 4 参重载；否则在局部坐标系内 PushClip 多边形，
+    /// 只保留多边形内部像素与全部标注，外部所有像素 Alpha 精确为 0（Pbgra32 真透明冻结位图）。
+    /// </summary>
+    public static BitmapSource RenderFinalBitmap(
+        CapturedDesktop desktop,
+        PhysicalRect selectionImageRect,
+        IReadOnlyList<AnnotationItem> annotations,
+        IScreenCaptureService captureService,
+        IReadOnlyList<Point>? polygonClipImagePoints)
+    {
+        if (polygonClipImagePoints is null || polygonClipImagePoints.Count < 3)
+            return RenderFinalBitmap(desktop, selectionImageRect, annotations, captureService);
+
+        ArgumentNullException.ThrowIfNull(desktop);
+        ArgumentNullException.ThrowIfNull(captureService);
+        if (selectionImageRect.Width <= 0 || selectionImageRect.Height <= 0)
+            throw new ArgumentOutOfRangeException(nameof(selectionImageRect), "选区宽高必须大于 0。");
+
+        BitmapSource cropped = captureService.CropImagePixels(desktop, selectionImageRect);
+        ArgumentNullException.ThrowIfNull(cropped, nameof(captureService));
+
+        int width = selectionImageRect.Width;
+        int height = selectionImageRect.Height;
+        StreamGeometry polygonClip = PolygonSelectionPolicy.BuildPolygonGeometry(
+            polygonClipImagePoints,
+            1.0,
+            1.0,
+            selectionImageRect.X,
+            selectionImageRect.Y);
+
+        var visual = new DrawingVisual();
+        using (DrawingContext dc = visual.RenderOpen())
+        {
+            dc.PushClip(polygonClip);
+            try
+            {
+                dc.DrawImage(cropped, new Rect(0, 0, width, height));
+                if (annotations is not null && annotations.Count > 0)
+                {
+                    RenderAnnotations(
+                        dc,
+                        annotations,
+                        null,
+                        desktop,
+                        1.0,
+                        1.0,
+                        selectionImageRect.X,
+                        selectionImageRect.Y);
+                }
+            }
+            finally
+            {
+                dc.Pop();
+            }
+        }
+
+        var target = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        target.Render(visual);
+        target.Freeze();
+        return target;
+    }
+
+    /// <summary>
+    /// 最终选区渲染便捷入口：等价于 RenderFinalBitmap(desktop, selectionImageRect, annotations, new ScreenCaptureService(), polygonClipImagePoints)。
+    /// polygonClipImagePoints 缺省/为空或少于 3 点时保持原有矩形选区行为；≥3 点时按多边形裁剪输出真透明 Pbgra32。
+    /// </summary>
+    public static BitmapSource RenderFinalSelection(
+        CapturedDesktop desktop,
+        PhysicalRect selectionImageRect,
+        IReadOnlyList<AnnotationItem> annotations,
+        IReadOnlyList<Point>? polygonClipImagePoints = null)
+    {
+        return RenderFinalBitmap(desktop, selectionImageRect, annotations, new ScreenCaptureService(), polygonClipImagePoints);
+    }
+
+
+    /// <summary>
     /// 计算文字以图像像素坐标 (text.X, text.Y) 为左上角排版时的精确外接矩形。
     /// 字体解析、SemiBold 字重、CultureInfo、换行与 lineHeight 规则与 <see cref="DrawTextCore"/> 完全一致。
     /// </summary>
@@ -252,6 +330,94 @@ public static class AnnotationRenderer
         };
         return RenderFinalBitmap(desktop, bounds, items, new ScreenCaptureService());
     }
+
+    /// <summary>
+    /// 本地高速合成（贴图轻量化就地标注）：在 baseImage.PixelWidth × baseImage.PixelHeight 像素空间内先画底图，
+    /// 若存在已提交标注或活动草稿则按 1:1 物理像素调用 RenderAnnotations；mosaicDesktop 由
+    /// <see cref="CreateLocalMosaicContext"/> 预先构造时马赛克直接采样真实贴图像素，为空时回退半透明灰格。
+    /// 返回 Frozen BitmapSource；无任何标注时返回与输入像素一致的独立冻结 Bgra32 拷贝。
+    /// </summary>
+    public static BitmapSource RenderLocalComposite(
+        BitmapSource baseImage,
+        CapturedDesktop? mosaicDesktop,
+        IReadOnlyList<AnnotationItem> items,
+        AnnotationItem? activeDraft = null)
+    {
+        ArgumentNullException.ThrowIfNull(baseImage);
+        int width = baseImage.PixelWidth;
+        int height = baseImage.PixelHeight;
+        if (width <= 0 || height <= 0)
+            throw new ArgumentException("底图尺寸必须大于 0。", nameof(baseImage));
+
+        bool hasItems = items is not null && items.Count > 0;
+        if (!hasItems && activeDraft is null)
+        {
+            int copyStride = checked(width * 4);
+            byte[] copyPixels = new byte[checked(copyStride * height)];
+            BitmapSource bgraSource = EnsureBgra32Source(baseImage);
+            bgraSource.CopyPixels(copyPixels, copyStride, 0);
+            double dpiX = IsFinite(baseImage.DpiX) && baseImage.DpiX > 0 ? baseImage.DpiX : 96.0;
+            double dpiY = IsFinite(baseImage.DpiY) && baseImage.DpiY > 0 ? baseImage.DpiY : 96.0;
+            BitmapSource frozenCopy = BitmapSource.Create(
+                width, height, dpiX, dpiY, PixelFormats.Bgra32, null, copyPixels, copyStride);
+            frozenCopy.Freeze();
+            return frozenCopy;
+        }
+
+        var visual = new DrawingVisual();
+        using (DrawingContext dc = visual.RenderOpen())
+        {
+            dc.DrawImage(baseImage, new Rect(0, 0, width, height));
+            RenderAnnotations(
+                dc,
+                items ?? Array.Empty<AnnotationItem>(),
+                activeDraft,
+                mosaicDesktop,
+                1.0,
+                1.0,
+                0.0,
+                0.0);
+        }
+
+        var target = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        target.Render(visual);
+        target.Freeze();
+        return target;
+    }
+
+    /// <summary>
+    /// 为本地高速合成构造马赛克取样上下文：把 baseImage 一次性抽取为 Bgra32 字节数组并构造轻量 CapturedDesktop，
+    /// 后续就地标注重绘时马赛克可直接采样真实贴图底图像素而无需每次重新拷贝/转换。
+    /// </summary>
+    public static CapturedDesktop CreateLocalMosaicContext(BitmapSource baseImage)
+    {
+        ArgumentNullException.ThrowIfNull(baseImage);
+        int width = baseImage.PixelWidth;
+        int height = baseImage.PixelHeight;
+        if (width <= 0 || height <= 0)
+            throw new ArgumentException("底图尺寸必须大于 0。", nameof(baseImage));
+
+        int stride = checked(width * 4);
+        byte[] pixels = new byte[checked(stride * height)];
+        BitmapSource bgraSource = EnsureBgra32Source(baseImage);
+        bgraSource.CopyPixels(pixels, stride, 0);
+
+        double dpiX = IsFinite(baseImage.DpiX) && baseImage.DpiX > 0 ? baseImage.DpiX : 96.0;
+        double dpiY = IsFinite(baseImage.DpiY) && baseImage.DpiY > 0 ? baseImage.DpiY : 96.0;
+        BitmapSource frozenImage = BitmapSource.Create(
+            width, height, dpiX, dpiY, PixelFormats.Bgra32, null, pixels, stride);
+        frozenImage.Freeze();
+        var bounds = new PhysicalRect(0, 0, width, height);
+        return new CapturedDesktop
+        {
+            Image = frozenImage,
+            BgraPixels = pixels,
+            Stride = stride,
+            VirtualBounds = bounds,
+            Monitors = new[] { new MonitorInfo("QQSnap.LocalMosaicBase", bounds, 1.0, 1.0, true) }
+        };
+    }
+
 
     /// <summary>
     /// 为贴图二次编辑构造新的背景桌面：复制 backgroundDesktop 的像素，再把 pinBaseImage 1:1 叠加到

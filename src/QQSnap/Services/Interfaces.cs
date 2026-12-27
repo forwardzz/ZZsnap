@@ -7,6 +7,12 @@ public interface IScreenCaptureService
 {
     CapturedDesktop CaptureVirtualDesktop();
     BitmapSource CropImagePixels(CapturedDesktop desktop, PhysicalRect imageLocalRect);
+
+    /// <summary>
+    /// 直接抓取虚拟桌面物理矩形区域（X/Y 可为负的虚拟坐标）的 top-down 32bpp BGRA 像素，
+    /// 仅 BitBlt 目标选区而非整个桌面，供滚动长截图等高频局部采集使用。宽高必须大于 0。
+    /// </summary>
+    CapturedFramePixels CaptureRegionPixels(PhysicalRect virtualRegion);
 }
 
 public interface IWindowDetectorService
@@ -51,7 +57,9 @@ public enum CaptureResultAction
     Copied,
     Saved,
     Pinned,
-    PinEditApplied
+    PinEditApplied,
+    OcrRequested,
+    ScrollCaptureRequested
 }
 
 public sealed record CaptureResult(

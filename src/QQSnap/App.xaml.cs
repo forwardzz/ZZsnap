@@ -34,9 +34,12 @@ public partial class App : WpfApplication
     private GlobalHotkeyService? _hotkeyService;
     private IGlobalHotkeyService? _pinHotkeyService;
     private ImageExportService? _exportService;
+    private IOcrService? _ocrService = new WindowsOcrService();
     private TrayService? _trayService;
     private SettingsWindow? _settingsWindow;
     private readonly List<PinWindow> _pinWindows = new();
+    private readonly List<OcrResultWindow> _ocrWindows = new();
+    private ScrollCaptureWindow? _activeScrollWindow;
 
     private bool _isCapturing;
     private bool _isExiting;
@@ -314,7 +317,8 @@ public partial class App : WpfApplication
                 CloseAllPins,
                 baseImage: baseImage ?? image,
                 annotations: annotations,
-                onEditRequested: BeginPinSecondaryEdit);
+                onEditRequested: BeginPinSecondaryEdit,
+                onOcrRequested: BeginPinOcr);
             pin.Closed += PinWindow_Closed;
             _pinWindows.Add(pin);
             pin.Show();
@@ -349,8 +353,13 @@ public partial class App : WpfApplication
         if (_isCapturing || _isExiting || _settingsWindow is not null) return;
         if (_captureService is null || _windowDetector is null || _exportService is null) return;
 
+        // 就地快标激活中：先提交最新标注并关闭浮条，确保随后读取的 BaseImage / Annotations 与画面一致且无孤儿浮条。
+        if (targetPin.IsQuickAnnotating) targetPin.ExitQuickAnnotateMode(commitActiveDraft: true);
+        if (targetPin.IsDisposed) return;
+
         _isCapturing = true;
         var hiddenPins = new List<PinWindow>();
+        BitmapSource? pendingOcrImage = null;
         try
         {
             // 先隐藏全部可见贴图（含目标贴图），避免置顶贴图混入背景或遮挡编辑画面。
@@ -427,7 +436,12 @@ public partial class App : WpfApplication
             overlay.ShowDialog();
 
             CaptureResult? result = overlay.Result;
-            if (result is not null &&
+            if (result is not null && result.Action == CaptureResultAction.OcrRequested)
+            {
+                // 二次编辑中点「识别文字」：不把中间标注回写贴图文档，待恢复目标贴图后再打开 OCR。
+                pendingOcrImage = result.FinalImage;
+            }
+            else if (result is not null &&
                 result.Action != CaptureResultAction.Cancelled &&
                 result.FinalImage is not null &&
                 !targetPin.IsDisposed)
@@ -456,6 +470,11 @@ public partial class App : WpfApplication
             }
             _isCapturing = false;
         }
+
+        if (pendingOcrImage is not null && !_isExiting)
+        {
+            OpenOcrWindow(pendingOcrImage);
+        }
     }
 
     private void StartCapture()
@@ -467,6 +486,12 @@ public partial class App : WpfApplication
         }
 
         if (_isCapturing || _isExiting) return;
+        if (_activeScrollWindow is not null)
+        {
+            // 滚动长截图进行中：禁止叠加另一层截图遮罩，把滚动窗口带回前台。
+            try { _activeScrollWindow.Activate(); } catch { }
+            return;
+        }
         if (_settingsWindow is not null)
         {
             // 设置对话框打开时禁止截图（热键录制期间不抢焦点），把设置窗口带回前台。
@@ -545,6 +570,20 @@ public partial class App : WpfApplication
                 TryNotify("QQSnap 已保存截图", savedMessage);
                 break;
 
+            case CaptureResultAction.OcrRequested:
+                if (result.FinalImage is not null)
+                {
+                    OpenOcrWindow(result.FinalImage);
+                }
+                break;
+
+            case CaptureResultAction.ScrollCaptureRequested:
+                if (result.VirtualPhysicalBounds is PhysicalRect scrollBounds && !scrollBounds.IsEmpty)
+                {
+                    BeginScrollCapture(scrollBounds);
+                }
+                break;
+
             default:
                 break;
         }
@@ -554,6 +593,369 @@ public partial class App : WpfApplication
     {
         if (result.FinalImage is null || _exportService is null) return;
         CreateAndTrackPinWindow(result.FinalImage, result.VirtualPhysicalBounds, result.BaseImage, result.LocalAnnotations);
+    }
+
+    /// <summary>贴图右键 / O / Ctrl+Shift+O：读取已经烘焙旋转与水平翻转的当前显示图送 OCR。</summary>
+    private void BeginPinOcr(PinWindow pin)
+    {
+        if (pin is null || pin.IsDisposed) return;
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(new Action(() => BeginPinOcr(pin)));
+            return;
+        }
+        if (_isExiting) return;
+        try
+        {
+            OpenOcrWindow(pin.GetDisplayImageForExport());
+        }
+        catch (Exception ex)
+        {
+            TryLog("读取贴图图像失败", ex);
+            TryNotify("QQSnap 文字识别失败", ex.Message, isError: true);
+        }
+    }
+
+    private void OpenOcrWindow(BitmapSource image)
+    {
+        if (image is null) return;
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(new Action(() => OpenOcrWindow(image)));
+            return;
+        }
+        if (_isExiting) return;
+        if (_ocrService is null || _exportService is null)
+        {
+            TryNotify("QQSnap 文字识别不可用", "离线 OCR 或导出服务尚未初始化。", isError: true);
+            return;
+        }
+
+        try
+        {
+            bool isDark = AppSettings.ResolveIsDarkTheme(_settings.ThemeMode);
+            var window = new OcrResultWindow(
+                image,
+                _ocrService,
+                _exportService,
+                _settings.OcrLanguageTag,
+                isDark,
+                _settings.DefaultSaveDirectory);
+            window.Closed += (_, _) => _ocrWindows.Remove(window);
+            _ocrWindows.Add(window);
+            window.Show();
+            window.Activate();
+        }
+        catch (Exception ex)
+        {
+            TryLog("打开文字识别窗口失败", ex);
+            TryNotify("QQSnap 文字识别失败", ex.Message, isError: true);
+        }
+    }
+
+    private void BeginScrollCapture(PhysicalRect captureBounds)
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(new Action(() => BeginScrollCapture(captureBounds)));
+            return;
+        }
+        if (_isExiting || captureBounds.IsEmpty) return;
+        if (_activeScrollWindow is not null)
+        {
+            try { _activeScrollWindow.Activate(); } catch { }
+            return;
+        }
+        if (_captureService is null)
+        {
+            TryNotify("QQSnap 滚动长截图不可用", "屏幕捕获服务尚未初始化。", isError: true);
+            return;
+        }
+
+        ScrollCaptureWindow? window = null;
+        ScrollCaptureDriver? driver = null;
+        try
+        {
+            var options = new ScrollCaptureOptions(
+                MaxHeight: _settings.ScrollCaptureMaxHeight,
+                StepDelayMs: _settings.ScrollCaptureStepDelayMs);
+            driver = new ScrollCaptureDriver(_captureService);
+            window = new ScrollCaptureWindow(
+                captureBounds,
+                driver,
+                options,
+                AppSettings.ResolveIsDarkTheme(_settings.ThemeMode),
+                autoStart: true);
+            ScrollCaptureWindow activeWindow = window;
+            window.Finished += output => HandleScrollCaptureOutput(output);
+            window.Closed += (_, _) =>
+            {
+                if (ReferenceEquals(_activeScrollWindow, activeWindow))
+                    _activeScrollWindow = null;
+            };
+            _activeScrollWindow = window;
+            window.Show();
+            window.Activate();
+        }
+        catch (Exception ex)
+        {
+            if (window is not null && ReferenceEquals(_activeScrollWindow, window))
+                _activeScrollWindow = null;
+            try { window?.Close(); } catch { }
+            try { driver?.Dispose(); } catch { }
+            TryLog("启动滚动长截图失败", ex);
+            TryNotify("QQSnap 滚动长截图失败", ex.Message, isError: true);
+        }
+    }
+
+    private void HandleScrollCaptureOutput(ScrollCaptureOutput output)
+    {
+        if (output is null) return;
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(new Action(() => HandleScrollCaptureOutput(output)));
+            return;
+        }
+        if (_isExiting) return;
+        if (output.Action == ScrollCaptureOutputAction.Cancelled || output.Image is null) return;
+
+        BitmapSource image = output.Image;
+        try
+        {
+            switch (output.Action)
+            {
+                case ScrollCaptureOutputAction.Copy:
+                    CopyScrollOutputToClipboard(image);
+                    break;
+
+                case ScrollCaptureOutputAction.Save:
+                    SaveScrollOutputWithDialog(image);
+                    break;
+
+                case ScrollCaptureOutputAction.Pin:
+                    if (_exportService is null) return;
+                    CreatePinWindow(new CaptureResult(
+                        CaptureResultAction.Pinned,
+                        image,
+                        ComputeClipboardPinBounds(image),
+                        BaseImage: image));
+                    break;
+
+                case ScrollCaptureOutputAction.Ocr:
+                    OpenOcrWindow(image);
+                    break;
+
+                case ScrollCaptureOutputAction.Edit:
+                    BeginScrollOutputEdit(image);
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            TryLog("处理滚动长截图输出失败", ex);
+            TryNotify("QQSnap 滚动长截图处理失败", ex.Message, isError: true);
+        }
+    }
+
+    private void CopyScrollOutputToClipboard(BitmapSource image)
+    {
+        if (_exportService is null) return;
+        bool copied = _exportService.CopyToClipboard(image, out string? copyError);
+        if (copied)
+        {
+            TryNotify("QQSnap 已复制长截图", $"已复制长截图（{image.PixelWidth}×{image.PixelHeight}）到剪贴板。");
+        }
+        else
+        {
+            TryNotify("QQSnap 复制长截图失败", copyError ?? "写入剪贴板失败。", isError: true);
+        }
+    }
+
+    private void SaveScrollOutputWithDialog(BitmapSource image)
+    {
+        if (_exportService is null) return;
+        string directory = _settings.DefaultSaveDirectory ?? string.Empty;
+        string recommendedPath;
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(directory))
+                System.IO.Directory.CreateDirectory(directory);
+            recommendedPath = _exportService.GenerateDefaultFilePath(directory, _settings.DefaultSaveFormat);
+        }
+        catch (Exception ex)
+        {
+            TryLog("准备长截图保存目录失败", ex);
+            TryNotify("QQSnap 无法准备保存目录", ex.Message, isError: true);
+            return;
+        }
+
+        string suggestedName = IOPath.GetFileName(recommendedPath);
+        if (string.IsNullOrWhiteSpace(suggestedName))
+            suggestedName = "QQSnap_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ExtensionForFormat(_settings.DefaultSaveFormat);
+        string? dialogDirectory = IOPath.GetDirectoryName(recommendedPath);
+        if (string.IsNullOrWhiteSpace(dialogDirectory)) dialogDirectory = directory;
+
+        Microsoft.Win32.SaveFileDialog dialog = CreateScrollSaveDialog(suggestedName);
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(dialogDirectory) && System.IO.Directory.Exists(dialogDirectory))
+                dialog.InitialDirectory = dialogDirectory;
+            bool? accepted = dialog.ShowDialog();
+            if (accepted != true) return;
+        }
+        catch (Exception ex)
+        {
+            TryLog("打开长截图保存对话框失败", ex);
+            TryNotify("QQSnap 保存长截图失败", ex.Message, isError: true);
+            return;
+        }
+
+        string path = dialog.FileName;
+        if (string.IsNullOrWhiteSpace(path)) return;
+        try
+        {
+            _exportService.SaveToFile(image, path, ResolveScrollSaveFormat(path, _settings.DefaultSaveFormat));
+            TryNotify("QQSnap 已保存长截图", $"长截图已保存到：{path}");
+        }
+        catch (Exception ex)
+        {
+            TryLog("保存长截图失败", ex);
+            TryNotify("QQSnap 保存长截图失败", ex.Message, isError: true);
+        }
+    }
+
+    private Microsoft.Win32.SaveFileDialog CreateScrollSaveDialog(string suggestedName)
+    {
+        var dialog = new Microsoft.Win32.SaveFileDialog
+        {
+            Title = "保存长截图",
+            FileName = suggestedName,
+            AddExtension = true,
+            OverwritePrompt = true,
+            CheckPathExists = true
+        };
+        switch (_settings.DefaultSaveFormat)
+        {
+            case SaveImageFormat.Jpeg:
+                dialog.Filter = "JPEG 图像 (*.jpg;*.jpeg)|*.jpg;*.jpeg|PNG 图像 (*.png)|*.png|BMP 位图 (*.bmp)|*.bmp";
+                dialog.DefaultExt = ".jpg";
+                dialog.FilterIndex = 1;
+                break;
+            case SaveImageFormat.Bmp:
+                dialog.Filter = "BMP 位图 (*.bmp)|*.bmp|PNG 图像 (*.png)|*.png|JPEG 图像 (*.jpg;*.jpeg)|*.jpg;*.jpeg";
+                dialog.DefaultExt = ".bmp";
+                dialog.FilterIndex = 1;
+                break;
+            default:
+                dialog.Filter = "PNG 图像 (*.png)|*.png|JPEG 图像 (*.jpg;*.jpeg)|*.jpg;*.jpeg|BMP 位图 (*.bmp)|*.bmp";
+                dialog.DefaultExt = ".png";
+                dialog.FilterIndex = 1;
+                break;
+        }
+        return dialog;
+    }
+
+    private static string ExtensionForFormat(SaveImageFormat format) => format switch
+    {
+        SaveImageFormat.Jpeg => ".jpg",
+        SaveImageFormat.Bmp => ".bmp",
+        _ => ".png"
+    };
+
+    private static SaveImageFormat ResolveScrollSaveFormat(string path, SaveImageFormat fallback)
+    {
+        string extension = IOPath.GetExtension(path).ToLowerInvariant();
+        return extension switch
+        {
+            ".png" => SaveImageFormat.Png,
+            ".jpg" or ".jpeg" => SaveImageFormat.Jpeg,
+            ".bmp" => SaveImageFormat.Bmp,
+            _ => fallback
+        };
+    }
+
+    /// <summary>
+    /// 滚动长截图的「编辑」：以合成深色画布承载长图并进入贴图编辑模式（支持旋转/翻转/标注/文字/OCR/保存/复制）。
+    /// 编辑覆盖层返回后按所选动作收口：OCR 打开识别窗，保存/复制提示回执，完成应用则将编辑后的长图贴到桌面。
+    /// </summary>
+    private void BeginScrollOutputEdit(BitmapSource image)
+    {
+        if (image is null) return;
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(new Action(() => BeginScrollOutputEdit(image)));
+            return;
+        }
+        if (_isExiting || _captureService is null || _windowDetector is null || _exportService is null) return;
+        if (_isCapturing) return;
+
+        _isCapturing = true;
+        try
+        {
+            const int margin = 80;
+            int imageWidth = Math.Max(1, image.PixelWidth);
+            int imageHeight = Math.Max(1, image.PixelHeight);
+            int canvasWidth = imageWidth + margin * 2;
+            int canvasHeight = imageHeight + margin * 2;
+            var pinPlacement = new PhysicalRect(margin, margin, imageWidth, imageHeight);
+            var syntheticBounds = new PhysicalRect(0, 0, canvasWidth, canvasHeight);
+            var monitors = new[]
+            {
+                new MonitorInfo("QQSnapScrollEdit", syntheticBounds, 1.0, 1.0, true)
+            };
+            CapturedDesktop editDesktop = AnnotationRenderer.CreateSyntheticPinEditDesktop(
+                image, syntheticBounds, pinPlacement, monitors);
+            CaptureOverlayWindow overlay = CaptureOverlayWindow.CreateForPinEdit(
+                editDesktop,
+                pinPlacement,
+                image,
+                Array.Empty<AnnotationItem>(),
+                _captureService,
+                _windowDetector,
+                _exportService,
+                _settings);
+            overlay.ShowDialog();
+
+            CaptureResult? result = overlay.Result;
+            if (result is null || result.Action == CaptureResultAction.Cancelled || result.FinalImage is null)
+                return;
+            BitmapSource finalImage = result.FinalImage;
+
+            switch (result.Action)
+            {
+                case CaptureResultAction.OcrRequested:
+                    OpenOcrWindow(finalImage);
+                    break;
+
+                case CaptureResultAction.Saved:
+                    string savedMessage = string.IsNullOrWhiteSpace(result.SavedFilePath)
+                        ? "长截图已保存。"
+                        : $"长截图已保存到：{result.SavedFilePath}";
+                    TryNotify("QQSnap 已保存长截图", savedMessage);
+                    break;
+
+                case CaptureResultAction.Copied:
+                    TryNotify("QQSnap 已复制长截图", $"已复制长截图（{finalImage.PixelWidth}×{finalImage.PixelHeight}）到剪贴板。");
+                    break;
+
+                case CaptureResultAction.PinEditApplied:
+                    CreateAndTrackPinWindow(
+                        finalImage,
+                        ComputeClipboardPinBounds(finalImage),
+                        result.BaseImage ?? image,
+                        result.LocalAnnotations);
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            TryLog("编辑长截图失败", ex);
+            TryNotify("QQSnap 编辑长截图失败", ex.Message, isError: true);
+        }
+        finally
+        {
+            _isCapturing = false;
+        }
     }
 
     private void PinWindow_Closed(object? sender, EventArgs e)
@@ -616,7 +1018,7 @@ public partial class App : WpfApplication
         try { _hotkeyService?.Unregister(); } catch (Exception ex) { TryLog("打开设置前反注册热键失败", ex); }
         try { _pinHotkeyService?.Unregister(); } catch (Exception ex) { TryLog("打开设置前反注册贴图热键失败", ex); }
 
-        var window = new SettingsWindow(_settings);
+        var window = new SettingsWindow(_settings, _ocrService?.GetAvailableLanguages());
         _settingsWindow = window;
         try
         {
@@ -800,7 +1202,11 @@ public partial class App : WpfApplication
         _settings.DefaultSaveFormat = updated.DefaultSaveFormat;
         _settings.ColorCopyFormat = updated.ColorCopyFormat;
         _settings.ThemeMode = Enum.IsDefined(typeof(AppThemeMode), updated.ThemeMode) ? updated.ThemeMode : AppThemeMode.Dark;
+        _settings.OcrLanguageTag = updated.OcrLanguageTag;
+        _settings.ScrollCaptureMaxHeight = updated.ScrollCaptureMaxHeight;
+        _settings.ScrollCaptureStepDelayMs = updated.ScrollCaptureStepDelayMs;
         _settings.LaunchAtStartup = updated.LaunchAtStartup;
+        _settings.Normalize();
 
         // 主题实时同步：所有已打开贴图立即按最新主题重绘悬停浮条；
         // 之后新建的 PinWindow / CaptureOverlayWindow 构造时读取同一 _settings 实例的最新 ThemeMode。
@@ -816,6 +1222,13 @@ public partial class App : WpfApplication
                 TryLog("刷新贴图主题失败", ex);
             }
         }
+        foreach (OcrResultWindow ocrWindow in _ocrWindows.ToArray())
+        {
+            try { ocrWindow.ApplyTheme(isDarkTheme); }
+            catch (Exception ex) { TryLog("刷新文字识别窗口主题失败", ex); }
+        }
+        try { _activeScrollWindow?.ApplyTheme(isDarkTheme); }
+        catch (Exception ex) { TryLog("刷新滚动长截图主题失败", ex); }
 
         bool saveFailed = false;
         string? saveError = null;
@@ -960,6 +1373,34 @@ public partial class App : WpfApplication
         catch (Exception ex)
         {
             TryLog("关闭贴图窗口失败", ex);
+        }
+
+        try
+        {
+            ScrollCaptureWindow? scrollWindow = _activeScrollWindow;
+            _activeScrollWindow = null;
+            if (scrollWindow is not null)
+            {
+                try { scrollWindow.TriggerCancel(); } catch { /* 已结束或已关闭 */ }
+                try { scrollWindow.Close(); } catch { /* 已关闭 */ }
+            }
+        }
+        catch (Exception ex)
+        {
+            TryLog("关闭滚动长截图窗口失败", ex);
+        }
+
+        try
+        {
+            foreach (OcrResultWindow ocrWindow in _ocrWindows.ToArray())
+            {
+                try { ocrWindow.Close(); } catch { /* 已关闭 */ }
+            }
+            _ocrWindows.Clear();
+        }
+        catch (Exception ex)
+        {
+            TryLog("关闭文字识别窗口失败", ex);
         }
 
         try

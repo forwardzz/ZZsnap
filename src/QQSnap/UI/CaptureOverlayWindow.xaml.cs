@@ -124,6 +124,9 @@ public partial class CaptureOverlayWindow : Window
     private static readonly WpfPen CrossPen = CreateFrozenPen(CreateFrozenBrush(0xFF, 0x2C, 0xD3, 0xFF), 1.8);
     private static readonly WpfPen CenterCellPen = CreateFrozenPen(CreateFrozenBrush(0xE6, 0xFF, 0xFF, 0xFF), 1.25);
     private static readonly WpfPen TextHoverDashPen = CreateTextHoverDashPen();
+    private static readonly WpfPen PolygonGuideDashPen = CreateShapeDashPen(CreateFrozenBrush(0xD0, 0xFF, 0xFF, 0xFF), 1.0, 4.0, 3.0);
+    private static readonly WpfPen ShapeCloseDashPen = CreateShapeDashPen(AccentBrush, 1.6, 4.0, 3.0);
+    private static readonly WpfPen ShapeShadowPen = CreateFrozenPen(CreateFrozenBrush(0x66, 0x00, 0x00, 0x00), 4.5);
 
     private const string IconRectangle = "M 3.5,4.5 H 16.5 A 1,1 0 0 1 17.5,5.5 V 14.5 A 1,1 0 0 1 16.5,15.5 H 3.5 A 1,1 0 0 1 2.5,14.5 V 5.5 A 1,1 0 0 1 3.5,4.5 Z";
     private const string IconEllipse = "M 2.5,10 A 7.5,5.8 0 1 1 17.5,10 A 7.5,5.8 0 1 1 2.5,10 Z";
@@ -138,6 +141,8 @@ public partial class CaptureOverlayWindow : Window
     private const string IconPin = "M 6.4,3.5 H 13.6 L 12.2,8 L 15.2,10.9 H 4.8 L 7.8,8 Z M 10,10.9 V 17";
     private const string IconSave = "M 4,3.5 H 14 L 16.5,6 V 16.5 H 3.5 V 4.5 Z M 6.6,3.6 V 8 H 13 V 3.6 M 6,16.4 V 11.6 H 14 V 16.4";
     private const string IconCancel = "M 5,5 L 15,15 M 15,5 L 5,15";
+    private const string IconOcr = "M 3.2,6.6 V 3.4 H 6.4 M 13.6,3.4 H 16.8 V 6.6 M 16.8,13.4 V 16.6 H 13.6 M 6.4,16.6 H 3.2 V 13.4 M 6.6,8.2 H 13.4 M 6.6,11.8 H 11.6";
+    private const string IconScrollCapture = "M 5.5,2.8 H 14.5 V 14.6 L 12.8,17.2 H 5.5 Z M 8.2,6 L 10,7.8 L 11.8,6 M 8.2,9.6 L 10,11.4 L 11.8,9.6";
 
     private enum OverlayState
     {
@@ -154,7 +159,9 @@ public partial class CaptureOverlayWindow : Window
         Selecting,
         Resize,
         Move,
-        DrawDraft
+        DrawDraft,
+        PolygonVertexDrag,
+        FreeformSelect
     }
 
     private enum TextEditDragMode
@@ -194,9 +201,29 @@ public partial class CaptureOverlayWindow : Window
     private Button? _undoButton;
     private Button? _redoButton;
     private Button? _pinButton;
+    private Button? _ocrButton;
+    private Button? _scrollCaptureButton;
     private Button? _completeButton;
     private Button? _numberMarkerToolButton;
     private Button? _highlighterToolButton;
+    private Button? _shapeRectangleButton;
+    private Button? _shapePolygonButton;
+    private Button? _shapeFreeformButton;
+
+    // P2 自由选区：形状模式、已确立多边形与草稿
+    private const double FreeformSampleMinDistancePx = 2.5;
+    private SelectionShapeMode _shapeMode = SelectionShapeMode.Rectangle;
+    private List<WpfPoint>? _activePolygonPoints;
+    private List<WpfPoint>? _dragStartPolygonPoints;
+    private readonly List<WpfPoint> _polygonDraftPoints = new();
+    private readonly List<WpfPoint> _freeformDraftPoints = new();
+    private WpfPoint _shapePreviewImagePoint;
+    private bool _hasShapePreviewPoint;
+    private bool _polygonSnapCloseCandidate;
+    private int _hoveredVertexIndex = -1;
+    private int _activeVertexIndex = -1;
+    private bool _suppressNextSelectedDoubleClick;
+    private WpfRect _shapeCapsuleRect = WpfRect.Empty;
 
     private OverlayState _state = OverlayState.Hovering;
     private AnnotationToolKind _activeTool = AnnotationToolKind.None;
@@ -302,7 +329,12 @@ public partial class CaptureOverlayWindow : Window
     internal Button? NumberMarkerToolButton => _numberMarkerToolButton;
     internal Button? HighlighterToolButton => _highlighterToolButton;
     internal Button? CompleteButton => _completeButton;
+    internal Button? OcrButton => _ocrButton;
+    internal Button? ScrollCaptureButton => _scrollCaptureButton;
     internal WpfContextMenu? SelectionContextMenu => _selectionContextMenu;
+    internal SelectionShapeMode CurrentShapeMode => _shapeMode;
+    internal IReadOnlyList<WpfPoint>? ActivePolygonImagePoints => _activePolygonPoints;
+    internal bool IsShapeModeCapsuleVisible => ShapeModeCapsule.Visibility == Visibility.Visible;
 
     private WpfPoint ResolveEventPosition(WpfMouseEventArgs e) =>
         TestMousePositionResolver is not null ? TestMousePositionResolver(e) : e.GetPosition(RootGrid);
@@ -348,6 +380,7 @@ public partial class CaptureOverlayWindow : Window
 
         BuildToolbar();
         BuildFontSizePopup();
+        BuildShapeModeCapsule();
         UpdateToolbarStates();
 
         _engine.Changed += OnEngineChanged;
@@ -581,6 +614,10 @@ public partial class CaptureOverlayWindow : Window
     {
         if (_pinButton is not null)
             _pinButton.Visibility = Visibility.Collapsed;
+        if (_scrollCaptureButton is not null)
+            _scrollCaptureButton.Visibility = Visibility.Collapsed;
+        if (_ocrButton is not null)
+            _ocrButton.Visibility = Visibility.Visible;
         UpdateCompleteButtonAppearance();
     }
 
@@ -645,6 +682,8 @@ public partial class CaptureOverlayWindow : Window
         _undoButton = null;
         _redoButton = null;
         _pinButton = null;
+        _ocrButton = null;
+        _scrollCaptureButton = null;
         _completeButton = null;
         _numberMarkerToolButton = null;
         _highlighterToolButton = null;
@@ -675,6 +714,24 @@ public partial class CaptureOverlayWindow : Window
         ToolbarPanel.Children.Add(_redoButton);
 
         ToolbarPanel.Children.Add(CreateSeparator());
+
+        _ocrButton = CreateIconButton(IconOcr, "识别文字 (O)", "Normal", 1.7, () =>
+        {
+            if (CanCommitFinal())
+                RequestOcr();
+        });
+        _ocrButton.Name = "OcrButton";
+        RegisterName("OcrButton", _ocrButton);
+        ToolbarPanel.Children.Add(_ocrButton);
+
+        _scrollCaptureButton = CreateIconButton(IconScrollCapture, "滚动长截图 (L)", "Normal", 1.7, () =>
+        {
+            if (CanCommitFinal())
+                RequestScrollCapture();
+        });
+        _scrollCaptureButton.Name = "ScrollCaptureButton";
+        RegisterName("ScrollCaptureButton", _scrollCaptureButton);
+        ToolbarPanel.Children.Add(_scrollCaptureButton);
 
         _pinButton = CreateIconButton(IconPin, "贴图到桌面 (T / Ctrl+T / F3)", "Normal", 1.75, () =>
         {
@@ -820,6 +877,8 @@ public partial class CaptureOverlayWindow : Window
         RefreshToolTipTheme(_undoButton);
         RefreshToolTipTheme(_redoButton);
         RefreshToolTipTheme(_pinButton);
+        RefreshToolTipTheme(_ocrButton);
+        RefreshToolTipTheme(_scrollCaptureButton);
         RefreshToolTipTheme(_completeButton);
         RefreshToolTipTheme(_fontSizeDecreaseButton);
         RefreshToolTipTheme(_fontSizeIncreaseButton);
@@ -1408,7 +1467,7 @@ public partial class CaptureOverlayWindow : Window
 
     private int HitTestAnchor(WpfPoint pos)
     {
-        if (!_hasSelection)
+        if (!_hasSelection || IsPolygonSelectionActive)
             return -1;
         for (int i = 0; i < 8; i++)
         {
@@ -1451,6 +1510,11 @@ public partial class CaptureOverlayWindow : Window
                 if (!_hasSelection)
                 {
                     RootGrid.Cursor = WpfCursors.Arrow;
+                }
+                else if (IsPolygonSelectionActive)
+                {
+                    int vertex = HitTestPolygonVertexDip(_cursorDip);
+                    RootGrid.Cursor = vertex >= 0 || IsInsidePolygonDip(_cursorDip) ? WpfCursors.SizeAll : WpfCursors.Arrow;
                 }
                 else
                 {
@@ -1521,7 +1585,372 @@ public partial class CaptureOverlayWindow : Window
             return true;
         if (_fontSizePopupOpen && !_fontSizePopupRect.IsEmpty && _fontSizePopupRect.Contains(p))
             return true;
+        if (!_shapeCapsuleRect.IsEmpty && _shapeCapsuleRect.Contains(p))
+            return true;
         return false;
+    }
+
+
+    // =====================================================================
+    // P2 自由选区：形状模式胶囊、多边形 / 套索草稿与顶点交互
+    // =====================================================================
+
+    private void BuildShapeModeCapsule()
+    {
+        _shapeRectangleButton = ShapeRectangleButton;
+        _shapePolygonButton = ShapePolygonButton;
+        _shapeFreeformButton = ShapeFreeformButton;
+        UpdateShapeModeCapsuleVisuals();
+    }
+
+    private void UpdateShapeModeCapsuleVisuals()
+    {
+        if (_shapeRectangleButton is not null)
+            _shapeRectangleButton.Tag = _shapeMode == SelectionShapeMode.Rectangle ? "Active" : "Normal";
+        if (_shapePolygonButton is not null)
+            _shapePolygonButton.Tag = _shapeMode == SelectionShapeMode.Polygon ? "Active" : "Normal";
+        if (_shapeFreeformButton is not null)
+            _shapeFreeformButton.Tag = _shapeMode == SelectionShapeMode.Freeform ? "Active" : "Normal";
+    }
+
+    private void OnShapeModeButtonClick(object sender, RoutedEventArgs e)
+    {
+        if (_closed || IsPinEditMode)
+            return;
+        if (ReferenceEquals(sender, _shapeRectangleButton))
+            SetShapeMode(SelectionShapeMode.Rectangle);
+        else if (ReferenceEquals(sender, _shapePolygonButton))
+            SetShapeMode(SelectionShapeMode.Polygon);
+        else if (ReferenceEquals(sender, _shapeFreeformButton))
+            SetShapeMode(SelectionShapeMode.Freeform);
+    }
+
+    private void SetShapeMode(SelectionShapeMode mode)
+    {
+        if (IsPinEditMode || _hasSelection || _state != OverlayState.Hovering)
+            return;
+        if (_gesture == GestureMode.FreeformSelect)
+        {
+            _gesture = GestureMode.None;
+            ReleasePointerCaptureSafe();
+        }
+        _shapeMode = mode;
+        ClearShapeDrafts();
+        _dragStartPolygonPoints = null;
+        _hasHoverPreview = false;
+        _lastSnapValid = false;
+        _pointerOverChrome = IsPointerOverChrome(_cursorDip);
+        UpdateShapeModeCapsuleVisuals();
+        if (mode == SelectionShapeMode.Rectangle && _pointerInside && !_pointerOverChrome)
+            UpdateHoverPreviewAt(_cursorDip, force: true);
+        RootGrid.Cursor = _pointerOverChrome ? WpfCursors.Arrow : WpfCursors.Cross;
+        _chromeLayer.InvalidateVisual();
+        _annotationLayer.InvalidateVisual();
+        LayoutOverlays();
+    }
+
+    internal void SetShapeModeForTest(SelectionShapeMode mode)
+    {
+        _shapeMode = mode;
+        ClearShapeDrafts();
+        _hasHoverPreview = false;
+        _lastSnapValid = false;
+        UpdateShapeModeCapsuleVisuals();
+        _chromeLayer.InvalidateVisual();
+        _annotationLayer.InvalidateVisual();
+        LayoutOverlays();
+    }
+
+    internal bool CompletePolygonForTest(IReadOnlyList<WpfPoint> imagePoints, SelectionShapeMode sourceMode = SelectionShapeMode.Polygon)
+    {
+        return CompletePolygonCore(imagePoints, sourceMode);
+    }
+
+    private void ClearShapeDrafts()
+    {
+        _polygonDraftPoints.Clear();
+        _freeformDraftPoints.Clear();
+        _hasShapePreviewPoint = false;
+        _polygonSnapCloseCandidate = false;
+        _hoveredVertexIndex = -1;
+        _activeVertexIndex = -1;
+    }
+
+    private void ClearPolygonAndLassoState()
+    {
+        _activePolygonPoints = null;
+        _dragStartPolygonPoints = null;
+        _suppressNextSelectedDoubleClick = false;
+        ClearShapeDrafts();
+    }
+
+    private bool IsPolygonSelectionActive => _hasSelection && _activePolygonPoints is { Count: >= 3 };
+
+    private WpfPoint ClampImagePoint(WpfPoint imagePoint)
+    {
+        double w = Math.Max(0, _desktop.VirtualBounds.Width);
+        double h = Math.Max(0, _desktop.VirtualBounds.Height);
+        return new WpfPoint(Math.Clamp(imagePoint.X, 0.0, w), Math.Clamp(imagePoint.Y, 0.0, h));
+    }
+
+    private static double DistanceSquared(WpfPoint a, WpfPoint b)
+    {
+        double dx = a.X - b.X;
+        double dy = a.Y - b.Y;
+        return dx * dx + dy * dy;
+    }
+
+    private int HitTestPolygonVertexDip(WpfPoint pos)
+    {
+        if (!_hasSelection || _state != OverlayState.Selected || _activeTool != AnnotationToolKind.None || _activePolygonPoints is not { Count: >= 3 })
+            return -1;
+        if (_gesture != GestureMode.None && _gesture != GestureMode.PolygonVertexDrag)
+            return -1;
+        double radius = AnchorHitTolerance;
+        double limit = radius * radius;
+        for (int i = _activePolygonPoints.Count - 1; i >= 0; i--)
+        {
+            WpfPoint p = _activePolygonPoints[i];
+            var dip = new WpfPoint(p.X * _scaleX, p.Y * _scaleY);
+            if (DistanceSquared(dip, pos) <= limit)
+                return i;
+        }
+        return -1;
+    }
+
+    private bool IsInsideActiveSelectionDip(WpfPoint pos) =>
+        IsPolygonSelectionActive ? IsInsidePolygonDip(pos) : IsInsideSelectionDip(pos);
+
+    private bool IsInsidePolygonDip(WpfPoint pos)
+    {
+        if (!_hasSelection || _activePolygonPoints is not { Count: >= 3 } || _scaleX <= 0 || _scaleY <= 0)
+            return false;
+        return PolygonSelectionPolicy.IsPointInPolygon(DipToImagePoint(pos), _activePolygonPoints);
+    }
+
+    private bool CompletePolygonCore(IReadOnlyList<WpfPoint> points, SelectionShapeMode sourceMode)
+    {
+        if (IsPinEditMode || points is null || points.Count < 3)
+            return false;
+        int width = _desktop.VirtualBounds.Width;
+        int height = _desktop.VirtualBounds.Height;
+        if (!PolygonSelectionPolicy.IsValidClosedPolygon(points, width, height))
+            return false;
+        PhysicalRect bbox = PolygonSelectionPolicy.ComputeBoundingBox(points, width, height);
+        if (bbox.Width <= 0 || bbox.Height <= 0)
+            return false;
+
+        var copy = new List<WpfPoint>(points.Count);
+        for (int i = 0; i < points.Count; i++)
+            copy.Add(points[i]);
+
+        _gesture = GestureMode.None;
+        ClearShapeDrafts();
+        _dragStartPolygonPoints = null;
+        _suppressNextSelectedDoubleClick = false;
+        _activePolygonPoints = copy;
+        _shapeMode = sourceMode;
+        _activeAnchor = -1;
+        _hoveredAnchor = -1;
+        ReleasePointerCaptureSafe();
+
+        if (_engine.ActiveDraft is not null || _engine.Items.Count > 0 || _engine.CanUndo || _engine.CanRedo)
+            _engine.Clear();
+
+        _selection = bbox;
+        _hasSelection = true;
+        _hasHoverPreview = false;
+        _lastSnapValid = false;
+        _state = OverlayState.Selected;
+        _activeTool = AnnotationToolKind.None;
+        RootGrid.Cursor = WpfCursors.Arrow;
+
+        UpdateShapeModeCapsuleVisuals();
+        UpdateToolbarStates();
+        RebuildOptions();
+        _annotationLayer.InvalidateVisual();
+        _chromeLayer.InvalidateVisual();
+        UpdateCursorForState();
+        LayoutOverlays();
+        return true;
+    }
+
+    private void HandlePolygonVertexClick(WpfPoint pos, WpfMouseButtonEventArgs e)
+    {
+        int width = _desktop.VirtualBounds.Width;
+        int height = _desktop.VirtualBounds.Height;
+        if (width <= 0 || height <= 0 || _scaleX <= 0 || _scaleY <= 0)
+            return;
+        e.Handled = true;
+        WpfPoint img = ClampImagePoint(DipToImagePoint(pos));
+        _lastSnapValid = false;
+        _hasHoverPreview = false;
+
+        if (e.ClickCount >= 2)
+        {
+            if (_polygonDraftPoints.Count >= 2 && DistanceSquared(_polygonDraftPoints[^1], img) > 0.0001)
+                _polygonDraftPoints.Add(img);
+            if (!TryClosePolygonDraft())
+            {
+                _shapePreviewImagePoint = img;
+                _hasShapePreviewPoint = true;
+                _polygonSnapCloseCandidate = false;
+                _chromeLayer.InvalidateVisual();
+            }
+            LayoutOverlays();
+            return;
+        }
+
+        if (_polygonDraftPoints.Count >= 3 &&
+            PolygonSelectionPolicy.ShouldSnapCloseToFirstVertex(img, _polygonDraftPoints[0], PolygonSelectionPolicy.DefaultCloseSnapRadiusPx))
+        {
+            if (TryClosePolygonDraft())
+                _suppressNextSelectedDoubleClick = e.ClickCount == 1;
+            e.Handled = true;
+            return;
+        }
+
+        if (_polygonDraftPoints.Count == 0 || DistanceSquared(_polygonDraftPoints[^1], img) > 0.0001)
+            _polygonDraftPoints.Add(img);
+        _shapePreviewImagePoint = img;
+        _hasShapePreviewPoint = true;
+        _polygonSnapCloseCandidate = false;
+        _chromeLayer.InvalidateVisual();
+        LayoutOverlays();
+    }
+
+    private bool TryClosePolygonDraft()
+    {
+        if (_polygonDraftPoints.Count < 3)
+            return false;
+        var snapshot = new List<WpfPoint>(_polygonDraftPoints);
+        return CompletePolygonCore(snapshot, SelectionShapeMode.Polygon);
+    }
+
+    private bool RemoveLastPolygonDraftVertex()
+    {
+        if (IsPinEditMode || _hasSelection || _state != OverlayState.Hovering || _shapeMode != SelectionShapeMode.Polygon || _polygonDraftPoints.Count == 0)
+            return false;
+        _polygonDraftPoints.RemoveAt(_polygonDraftPoints.Count - 1);
+        if (_polygonDraftPoints.Count == 0)
+        {
+            _hasShapePreviewPoint = false;
+            _polygonSnapCloseCandidate = false;
+        }
+        else if (_hasShapePreviewPoint)
+        {
+            _polygonSnapCloseCandidate = _polygonDraftPoints.Count >= 3 &&
+                PolygonSelectionPolicy.ShouldSnapCloseToFirstVertex(_shapePreviewImagePoint, _polygonDraftPoints[0], PolygonSelectionPolicy.DefaultCloseSnapRadiusPx);
+        }
+        _chromeLayer.InvalidateVisual();
+        LayoutOverlays();
+        return true;
+    }
+
+    private void ClearPolygonDraftOnly()
+    {
+        _polygonDraftPoints.Clear();
+        _hasShapePreviewPoint = false;
+        _polygonSnapCloseCandidate = false;
+        RootGrid.Cursor = _pointerOverChrome ? WpfCursors.Arrow : WpfCursors.Cross;
+        _chromeLayer.InvalidateVisual();
+        LayoutOverlays();
+    }
+
+    private void BeginFreeformDraft(WpfPoint pos)
+    {
+        WpfPoint img = ClampImagePoint(DipToImagePoint(pos));
+        _freeformDraftPoints.Clear();
+        _freeformDraftPoints.Add(img);
+        _shapePreviewImagePoint = img;
+        _hasShapePreviewPoint = true;
+        _polygonSnapCloseCandidate = false;
+        _hasHoverPreview = false;
+        _lastSnapValid = false;
+        _downDip = pos;
+        _downPx = _cursorImgX;
+        _downPy = _cursorImgY;
+        _gesture = GestureMode.FreeformSelect;
+        RootGrid.CaptureMouse();
+        RootGrid.Cursor = WpfCursors.Cross;
+        _chromeLayer.InvalidateVisual();
+        LayoutOverlays();
+    }
+
+    private void UpdateFreeformDraftFromPointer(WpfPoint pos)
+    {
+        WpfPoint img = ClampImagePoint(DipToImagePoint(pos));
+        double minDist = FreeformSampleMinDistancePx;
+        if (_freeformDraftPoints.Count == 0 || DistanceSquared(_freeformDraftPoints[^1], img) >= minDist * minDist)
+            _freeformDraftPoints.Add(img);
+        _shapePreviewImagePoint = img;
+        _hasShapePreviewPoint = true;
+        _chromeLayer.InvalidateVisual();
+    }
+
+    private void FinishFreeformDraft()
+    {
+        _gesture = GestureMode.None;
+        ReleasePointerCaptureSafe();
+        var raw = new List<WpfPoint>(_freeformDraftPoints);
+        _freeformDraftPoints.Clear();
+        _hasShapePreviewPoint = false;
+        _polygonSnapCloseCandidate = false;
+        if (raw.Count >= 3)
+        {
+            IReadOnlyList<WpfPoint> simplified = PolygonSelectionPolicy.SimplifyFreeformPoints(raw);
+            if (simplified.Count >= 3 && CompletePolygonCore(simplified, SelectionShapeMode.Freeform))
+                return;
+        }
+        _pointerOverChrome = IsPointerOverChrome(_cursorDip);
+        RootGrid.Cursor = _pointerOverChrome ? WpfCursors.Arrow : WpfCursors.Cross;
+        _chromeLayer.InvalidateVisual();
+        UpdateToolbarStates();
+        LayoutOverlays();
+    }
+
+    private void UpdatePolygonVertexDragFromPointer(WpfPoint pos)
+    {
+        if (!IsPolygonSelectionActive || _activePolygonPoints is null || _activeVertexIndex < 0 || _activeVertexIndex >= _activePolygonPoints.Count)
+            return;
+        var candidate = new List<WpfPoint>(_activePolygonPoints);
+        candidate[_activeVertexIndex] = ClampImagePoint(DipToImagePoint(pos));
+        int width = _desktop.VirtualBounds.Width;
+        int height = _desktop.VirtualBounds.Height;
+        if (!PolygonSelectionPolicy.IsValidClosedPolygon(candidate, width, height))
+            return;
+        PhysicalRect bbox = PolygonSelectionPolicy.ComputeBoundingBox(candidate, width, height);
+        if (bbox.Width <= 0 || bbox.Height <= 0)
+            return;
+        _activePolygonPoints = candidate;
+        _selection = bbox;
+        _chromeLayer.InvalidateVisual();
+        _annotationLayer.InvalidateVisual();
+        LayoutOverlays();
+    }
+
+
+    private void HandleShapeSelectionHoverMove(WpfPoint pos)
+    {
+        RootGrid.Cursor = _pointerOverChrome ? WpfCursors.Arrow : WpfCursors.Cross;
+        if (_shapeMode == SelectionShapeMode.Polygon)
+        {
+            if (_polygonDraftPoints.Count > 0 && !_pointerOverChrome)
+            {
+                WpfPoint img = ClampImagePoint(DipToImagePoint(pos));
+                _shapePreviewImagePoint = img;
+                _hasShapePreviewPoint = true;
+                _polygonSnapCloseCandidate = _polygonDraftPoints.Count >= 3 &&
+                    PolygonSelectionPolicy.ShouldSnapCloseToFirstVertex(img, _polygonDraftPoints[0], PolygonSelectionPolicy.DefaultCloseSnapRadiusPx);
+            }
+        }
+        else if (_shapeMode == SelectionShapeMode.Freeform && !_pointerOverChrome)
+        {
+            _shapePreviewImagePoint = ClampImagePoint(DipToImagePoint(pos));
+            _hasShapePreviewPoint = true;
+        }
+        _chromeLayer.InvalidateVisual();
+        LayoutOverlays();
     }
 
     private void OnRootMouseMove(object sender, WpfMouseEventArgs e)
@@ -1540,6 +1969,12 @@ public partial class CaptureOverlayWindow : Window
 
         switch (_gesture)
         {
+            case GestureMode.PolygonVertexDrag:
+                UpdatePolygonVertexDragFromPointer(pos);
+                return;
+            case GestureMode.FreeformSelect:
+                UpdateFreeformDraftFromPointer(pos);
+                return;
             case GestureMode.DrawDraft:
                 UpdateDraftAt(pos);
                 return;
@@ -1577,12 +2012,41 @@ public partial class CaptureOverlayWindow : Window
         switch (_state)
         {
             case OverlayState.Hovering:
+                if (!IsPinEditMode && _shapeMode != SelectionShapeMode.Rectangle)
+                {
+                    HandleShapeSelectionHoverMove(pos);
+                    break;
+                }
                 RootGrid.Cursor = _pointerOverChrome ? WpfCursors.Arrow : WpfCursors.Cross;
                 UpdateHoverPreviewAt(pos);
                 LayoutOverlays();
                 break;
 
             case OverlayState.Selected:
+                if (IsPolygonSelectionActive)
+                {
+                    if (_pointerOverChrome)
+                    {
+                        if (_hoveredVertexIndex != -1)
+                        {
+                            _hoveredVertexIndex = -1;
+                            _chromeLayer.InvalidateVisual();
+                        }
+                        RootGrid.Cursor = WpfCursors.Arrow;
+                    }
+                    else
+                    {
+                        int vertex = HitTestPolygonVertexDip(pos);
+                        if (vertex != _hoveredVertexIndex)
+                        {
+                            _hoveredVertexIndex = vertex;
+                            _chromeLayer.InvalidateVisual();
+                        }
+                        RootGrid.Cursor = vertex >= 0 || IsInsidePolygonDip(pos) ? WpfCursors.SizeAll : WpfCursors.Arrow;
+                    }
+                    LayoutOverlays();
+                    break;
+                }
                 if (_pointerOverChrome)
                 {
                     if (_hoveredAnchor != -1)
@@ -1620,11 +2084,12 @@ public partial class CaptureOverlayWindow : Window
                 }
                 else if (_activeTool == AnnotationToolKind.Text)
                 {
-                    RootGrid.Cursor = IsInsideSelectionDip(pos) ? WpfCursors.IBeam : WpfCursors.Arrow;
+                    RootGrid.Cursor = IsInsideActiveSelectionDip(pos) ? WpfCursors.IBeam : WpfCursors.Arrow;
                 }
                 else
                 {
-                    RootGrid.Cursor = WpfCursors.Cross;
+                    // 多边形选区的透明空隙不参与绘制：仅轮廓内部显示十字，外部保持箭头，避免误以为可落笔。
+                    RootGrid.Cursor = IsPolygonSelectionActive && !IsInsidePolygonDip(pos) ? WpfCursors.Arrow : WpfCursors.Cross;
                 }
                 LayoutOverlays();
                 break;
@@ -1651,6 +2116,17 @@ public partial class CaptureOverlayWindow : Window
         switch (_state)
         {
             case OverlayState.Hovering:
+                if (!IsPinEditMode && _shapeMode == SelectionShapeMode.Polygon)
+                {
+                    HandlePolygonVertexClick(pos, e);
+                    break;
+                }
+                if (!IsPinEditMode && _shapeMode == SelectionShapeMode.Freeform)
+                {
+                    BeginFreeformDraft(pos);
+                    e.Handled = true;
+                    break;
+                }
                 UpdateHoverPreviewAt(pos, force: true);
                 _downDip = pos;
                 _downPx = _cursorImgX;
@@ -1661,6 +2137,68 @@ public partial class CaptureOverlayWindow : Window
                 break;
 
             case OverlayState.Selected:
+                if (IsPolygonSelectionActive)
+                {
+                    if (e.ClickCount >= 2 && _suppressNextSelectedDoubleClick)
+                    {
+                        _suppressNextSelectedDoubleClick = false;
+                        e.Handled = true;
+                        break;
+                    }
+                    _suppressNextSelectedDoubleClick = false;
+                    int polygonVertex = HitTestPolygonVertexDip(pos);
+                    if (e.ClickCount >= 2 && polygonVertex < 0 && IsInsidePolygonDip(pos))
+                    {
+                        TextAnnotation? hitPolygonDoubleClick = HitTestTextAtDip(pos);
+                        if (hitPolygonDoubleClick is not null)
+                        {
+                            EnterTextToolAndEditExisting(hitPolygonDoubleClick);
+                            e.Handled = true;
+                            break;
+                        }
+                        e.Handled = true;
+                        CompleteFromDoubleClick();
+                        break;
+                    }
+                    if (polygonVertex >= 0)
+                    {
+                        _activeVertexIndex = polygonVertex;
+                        _hoveredVertexIndex = polygonVertex;
+                        _dragStartPolygonPoints = new List<WpfPoint>(_activePolygonPoints!);
+                        _downDip = pos;
+                        _gesture = GestureMode.PolygonVertexDrag;
+                        RootGrid.CaptureMouse();
+                        RootGrid.Cursor = WpfCursors.SizeAll;
+                        _chromeLayer.InvalidateVisual();
+                        LayoutOverlays();
+                        e.Handled = true;
+                        break;
+                    }
+                    if (IsInsidePolygonDip(pos))
+                    {
+                        _activeAnchor = -1;
+                        _hoveredAnchor = -1;
+                        _dragStartSelection = _selection;
+                        _dragStartPolygonPoints = new List<WpfPoint>(_activePolygonPoints!);
+                        _downDip = pos;
+                        _gesture = GestureMode.Move;
+                        RootGrid.CaptureMouse();
+                        RootGrid.Cursor = WpfCursors.SizeAll;
+                        _chromeLayer.InvalidateVisual();
+                        LayoutOverlays();
+                        e.Handled = true;
+                        break;
+                    }
+                    if (IsPinEditMode)
+                    {
+                        e.Handled = true;
+                        break;
+                    }
+                    ClearToHovering(clearAnnotations: true);
+                    e.Handled = true;
+                    break;
+                }
+
                 if (e.ClickCount >= 2 && IsInsideSelectionDip(pos))
                 {
                     TextAnnotation? hitOnDoubleClick = HitTestTextAtDip(pos);
@@ -1716,7 +2254,7 @@ public partial class CaptureOverlayWindow : Window
 
             case OverlayState.Drawing:
                 // 选区空白处双击直接完成（普通模式复制 / 贴图编辑模式应用更新）；命中已有文字则进入重编辑。
-                if (e.ClickCount >= 2 && IsInsideSelectionDip(pos))
+                if (e.ClickCount >= 2 && IsInsideActiveSelectionDip(pos))
                 {
                     TextAnnotation? hitOnDoubleClick = HitTestTextAtDip(pos);
                     if (hitOnDoubleClick is not null)
@@ -1738,7 +2276,7 @@ public partial class CaptureOverlayWindow : Window
                     break;
                 }
 
-                if (!IsInsideSelectionDip(pos))
+                if (!IsInsideActiveSelectionDip(pos))
                 {
                     if (IsPinEditMode)
                     {
@@ -1770,7 +2308,7 @@ public partial class CaptureOverlayWindow : Window
     /// <summary>按画布 DIP 位置命中已提交文字（图像像素空间，padding 6px，后绘制优先）。</summary>
     private TextAnnotation? HitTestTextAtDip(WpfPoint pos)
     {
-        if (!_hasSelection || !IsInsideSelectionDip(pos) || _scaleX <= 0 || _scaleY <= 0)
+        if (!_hasSelection || !IsInsideActiveSelectionDip(pos) || _scaleX <= 0 || _scaleY <= 0)
             return null;
         var imgPt = new WpfPoint(pos.X / _scaleX, pos.Y / _scaleY);
         return AnnotationRenderer.HitTestText(_engine.Items, imgPt, 6.0);
@@ -1828,13 +2366,36 @@ public partial class CaptureOverlayWindow : Window
             {
                 _gesture = GestureMode.None;
                 _activeAnchor = -1;
+                _dragStartPolygonPoints = null;
                 ReleasePointerCaptureSafe();
                 _pointerOverChrome = IsPointerOverChrome(_cursorDip);
                 _hoveredAnchor = _pointerOverChrome ? -1 : HitTestAnchor(_cursorDip);
+                _hoveredVertexIndex = _pointerOverChrome ? -1 : HitTestPolygonVertexDip(_cursorDip);
                 UpdateCursorForState();
                 _chromeLayer.InvalidateVisual();
                 _annotationLayer.InvalidateVisual();
                 LayoutOverlays();
+                break;
+            }
+
+            case GestureMode.PolygonVertexDrag:
+            {
+                _gesture = GestureMode.None;
+                _activeVertexIndex = -1;
+                _dragStartPolygonPoints = null;
+                ReleasePointerCaptureSafe();
+                _pointerOverChrome = IsPointerOverChrome(_cursorDip);
+                _hoveredVertexIndex = _pointerOverChrome ? -1 : HitTestPolygonVertexDip(_cursorDip);
+                UpdateCursorForState();
+                _chromeLayer.InvalidateVisual();
+                _annotationLayer.InvalidateVisual();
+                LayoutOverlays();
+                break;
+            }
+
+            case GestureMode.FreeformSelect:
+            {
+                FinishFreeformDraft();
                 break;
             }
 
@@ -1964,6 +2525,14 @@ public partial class CaptureOverlayWindow : Window
         int ny = Math.Clamp(start.Y + (int)Math.Round(dy), limits.Top, maxY);
         _selection = new PhysicalRect(nx, ny, start.Width, start.Height);
         _hasSelection = true;
+        if (IsPolygonSelectionActive && _dragStartPolygonPoints is { } startPolygon &&
+            _activePolygonPoints is not null && startPolygon.Count == _activePolygonPoints.Count)
+        {
+            int moveDx = nx - start.X;
+            int moveDy = ny - start.Y;
+            for (int i = 0; i < startPolygon.Count; i++)
+                _activePolygonPoints[i] = new WpfPoint(startPolygon[i].X + moveDx, startPolygon[i].Y + moveDy);
+        }
     }
 
     private void AbortGesture()
@@ -1982,6 +2551,7 @@ public partial class CaptureOverlayWindow : Window
         }
         else if (gesture == GestureMode.PendingSelect || gesture == GestureMode.Selecting)
         {
+            ClearPolygonAndLassoState();
             _state = OverlayState.Hovering;
             _activeTool = AnnotationToolKind.None;
             _hasSelection = false;
@@ -2001,6 +2571,27 @@ public partial class CaptureOverlayWindow : Window
         {
             _hoveredAnchor = HitTestAnchor(_cursorDip);
         }
+        else if (gesture == GestureMode.PolygonVertexDrag)
+        {
+            if (_dragStartPolygonPoints is not null && _activePolygonPoints is not null &&
+                _dragStartPolygonPoints.Count == _activePolygonPoints.Count)
+            {
+                _activePolygonPoints = new List<WpfPoint>(_dragStartPolygonPoints);
+                _selection = _dragStartSelection;
+            }
+            _dragStartPolygonPoints = null;
+            _activeVertexIndex = -1;
+            _hoveredVertexIndex = -1;
+        }
+        else if (gesture == GestureMode.FreeformSelect)
+        {
+            _freeformDraftPoints.Clear();
+            _hasShapePreviewPoint = false;
+            _polygonSnapCloseCandidate = false;
+            _hasHoverPreview = false;
+            _lastSnapValid = false;
+            RootGrid.Cursor = WpfCursors.Cross;
+        }
 
         UpdateCursorForState();
         _chromeLayer.InvalidateVisual();
@@ -2012,6 +2603,7 @@ public partial class CaptureOverlayWindow : Window
     {
         if (imageRect.Width <= 0 || imageRect.Height <= 0)
             return;
+        ClearPolygonAndLassoState();
         _gesture = GestureMode.None;
         _activeAnchor = -1;
         _hoveredAnchor = -1;
@@ -2038,6 +2630,7 @@ public partial class CaptureOverlayWindow : Window
 
     private void ReturnToHoveringAfterTinySelection()
     {
+        ClearPolygonAndLassoState();
         _state = OverlayState.Hovering;
         _activeTool = AnnotationToolKind.None;
         _gesture = GestureMode.None;
@@ -2060,6 +2653,7 @@ public partial class CaptureOverlayWindow : Window
 
     private void ClearToHovering(bool clearAnnotations)
     {
+        ClearPolygonAndLassoState();
         _gesture = GestureMode.None;
         _activeAnchor = -1;
         _hoveredAnchor = -1;
@@ -2975,6 +3569,10 @@ public partial class CaptureOverlayWindow : Window
         bool insideFontInput = IsDescendantOf(source, FontSizeInputBox);
         bool insideFontControls = (_fontSizeGroup is not null && IsDescendantOf(source, _fontSizeGroup))
                                   || (!_fontSizeGroupRect.IsEmpty && _fontSizeGroupRect.Contains(pos));
+        bool insideShapeCapsule = IsDescendantOf(source, ShapeModeCapsule);
+
+        if (insideShapeCapsule)
+            return;
 
         // 点击字号输入框以外的位置：先提交尚未确认的合法字号，避免键入值被后续操作覆盖或丢失。
         if (_fontSizeInputReady && !insideFontInput && IsFontSizeInputFocused)
@@ -3078,8 +3676,18 @@ public partial class CaptureOverlayWindow : Window
             return;
         }
 
+        if (!IsPinEditMode && !_hasSelection && _state == OverlayState.Hovering &&
+            _shapeMode == SelectionShapeMode.Polygon && _polygonDraftPoints.Count > 0)
+        {
+            if (_polygonDraftPoints.Count >= 3)
+                TryClosePolygonDraft();
+            else
+                ClearPolygonDraftOnly();
+            return;
+        }
+
         // 选区内（非绘制/拖拽手势中）右键：弹出主题化标注与操作菜单，不改变当前选区、工具与标注。
-        if (_hasSelection && IsInsideSelectionDip(pos) && (_state == OverlayState.Selected || _state == OverlayState.Drawing))
+        if (_hasSelection && IsInsideActiveSelectionDip(pos) && (_state == OverlayState.Selected || _state == OverlayState.Drawing))
         {
             OpenSelectionContextMenu(pos);
             return;
@@ -3196,6 +3804,19 @@ public partial class CaptureOverlayWindow : Window
 
         menu.Items.Add(CreateContextMenuItem("撤销", "Ctrl+Z", false, _engine.CanUndo, () => PerformUndo()));
         menu.Items.Add(CreateContextMenuItem("重做", "Ctrl+Y", false, _engine.CanRedo, () => PerformRedo()));
+        menu.Items.Add(CreateContextMenuItem("识别文字", "O", false, CanCommitFinal(), () =>
+        {
+            if (CanCommitFinal())
+                RequestOcr();
+        }));
+        if (!IsPinEditMode)
+        {
+            menu.Items.Add(CreateContextMenuItem("滚动长截图", "L", false, CanCommitFinal(), () =>
+            {
+                if (!IsPinEditMode && CanCommitFinal())
+                    RequestScrollCapture();
+            }));
+        }
         menu.Items.Add(CreateContextMenuItem("钉在桌面", "T", false, !IsPinEditMode && CanCommitFinal(), () =>
         {
             if (!IsPinEditMode && CanCommitFinal())
@@ -3427,6 +4048,32 @@ public partial class CaptureOverlayWindow : Window
             return;
         }
 
+        // 多边形草稿态键盘：Esc 清空草稿重新落点；Enter 尝试闭合；Backspace / Ctrl+Z 回退上一顶点。
+        if (!IsPinEditMode && !_hasSelection && _state == OverlayState.Hovering &&
+            _shapeMode == SelectionShapeMode.Polygon && _polygonDraftPoints.Count > 0)
+        {
+            if (key == Key.Escape && !ctrl && !shift && !alt)
+            {
+                e.Handled = true;
+                ClearPolygonDraftOnly();
+                return;
+            }
+            if (key == Key.Enter && !ctrl && !shift && !alt)
+            {
+                e.Handled = true;
+                if (_polygonDraftPoints.Count >= 3)
+                    TryClosePolygonDraft();
+                return;
+            }
+            if ((key == Key.Back && !ctrl && !shift && !alt) ||
+                (ctrl && !shift && !alt && key == Key.Z))
+            {
+                e.Handled = true;
+                RemoveLastPolygonDraftVertex();
+                return;
+            }
+        }
+
         if (key == Key.Escape)
         {
             e.Handled = true;
@@ -3482,6 +4129,12 @@ public partial class CaptureOverlayWindow : Window
                     FinishPin();
                 return;
             }
+            if (key == Key.O && shift)
+            {
+                e.Handled = true;
+                RequestOcr();
+                return;
+            }
             if (key == Key.C)
             {
                 e.Handled = true;
@@ -3493,6 +4146,20 @@ public partial class CaptureOverlayWindow : Window
         }
         if (alt)
             return;
+
+        // 形状模式快捷键：仅普通截图、非文字输入、尚未确立选区的空闲草稿阶段响应，避免与标注工具键冲突。
+        if (!IsPinEditMode && !_hasSelection && !ctrl && !alt && !shift && _state == OverlayState.Hovering &&
+            (_gesture == GestureMode.None || _gesture == GestureMode.FreeformSelect))
+        {
+            if (key == Key.R || key == Key.P || key == Key.F)
+            {
+                e.Handled = true;
+                SetShapeMode(key == Key.R
+                    ? SelectionShapeMode.Rectangle
+                    : (key == Key.P ? SelectionShapeMode.Polygon : SelectionShapeMode.Freeform));
+                return;
+            }
+        }
 
         switch (key)
         {
@@ -3512,6 +4179,21 @@ public partial class CaptureOverlayWindow : Window
                 e.Handled = true;
                 if (!IsPinEditMode && CanCommitFinal())
                     FinishPin();
+                return;
+
+            case Key.O:
+                if (shift)
+                    return;
+                e.Handled = true;
+                RequestOcr();
+                return;
+
+            case Key.L:
+                if (shift)
+                    return;
+                e.Handled = true;
+                if (!IsPinEditMode && CanCommitFinal())
+                    RequestScrollCapture();
                 return;
 
             case Key.C:
@@ -3611,6 +4293,55 @@ public partial class CaptureOverlayWindow : Window
     private bool CanCommitFinal() =>
         _hasSelection && (_state == OverlayState.Selected || _state == OverlayState.Drawing) && _gesture == GestureMode.None;
 
+    /// <summary>识别文字：先提交行内文字编辑，再以最终选区图（含标注；贴图二次编辑时含裁切/标注）请求 OCR。</summary>
+    internal void RequestOcr()
+    {
+        if (_closed || _finalized)
+            return;
+        if (_isEditingText)
+            CommitTextEditing();
+        if (!CanCommitFinal())
+            return;
+
+        BitmapSource? finalImage;
+        PhysicalRect virtualBounds;
+        if (IsPinEditMode)
+        {
+            PinEditOutput? output = BuildPinEditOutput(out string? pinError);
+            if (output is null)
+            {
+                ShowError("无法识别文字", pinError);
+                return;
+            }
+            finalImage = output.Value.FinalImage;
+            virtualBounds = output.Value.VirtualPhysicalBounds;
+        }
+        else
+        {
+            finalImage = BuildFinalImage(out string? error);
+            if (finalImage is null)
+            {
+                ShowError("无法识别文字", error);
+                return;
+            }
+            // 多边形选区的透明外部若直接送入 OCR，透明像素的 RGB 可能是黑色，导致识别率下降；先铺白底再识别。
+            if (_activePolygonPoints is { Count: >= 3 })
+                finalImage = PolygonSelectionPolicy.FlattenMaskOnOpaqueBackground(finalImage, WpfColor.FromRgb(0xFF, 0xFF, 0xFF));
+            virtualBounds = _desktop.ImageToVirtualRect(_selection);
+        }
+
+        CompleteAndClose(new CaptureResult(CaptureResultAction.OcrRequested, finalImage, virtualBounds));
+    }
+
+    /// <summary>滚动长截图：仅普通截图（非贴图二次编辑）可用，传递当前选区的虚拟桌面物理坐标。</summary>
+    internal void RequestScrollCapture()
+    {
+        if (_closed || _finalized || IsPinEditMode || !CanCommitFinal())
+            return;
+        PhysicalRect virtualBounds = _desktop.ImageToVirtualRect(_selection);
+        CompleteAndClose(new CaptureResult(CaptureResultAction.ScrollCaptureRequested, null, virtualBounds));
+    }
+
     private void CompleteFromDoubleClick()
     {
         if (!CanCommitFinal())
@@ -3637,7 +4368,7 @@ public partial class CaptureOverlayWindow : Window
         {
             if (_engine.ActiveDraft is not null)
                 _engine.CancelDraft();
-            BitmapSource image = AnnotationRenderer.RenderFinalBitmap(_desktop, _selection, _engine.Items, _captureService);
+            BitmapSource image = AnnotationRenderer.RenderFinalBitmap(_desktop, _selection, _engine.Items, _captureService, _activePolygonPoints);
             if (image is null)
             {
                 error = "标注渲染器返回了空图像。";
@@ -4104,6 +4835,9 @@ public partial class CaptureOverlayWindow : Window
         HideTextEditFrame();
         _gesture = GestureMode.None;
         _lineConstrainActive = false;
+        ClearPolygonAndLassoState();
+        _shapeCapsuleRect = WpfRect.Empty;
+        ShapeModeCapsule.Visibility = Visibility.Collapsed;
         ReleasePointerCaptureSafe();
         if (_engine.ActiveDraft is not null)
             _engine.CancelDraft();
@@ -4441,6 +5175,32 @@ public partial class CaptureOverlayWindow : Window
             SizeCapsule.Visibility = Visibility.Collapsed;
         }
 
+        // 形状切换胶囊：仅普通截图、尚未确立选区的空闲/草稿阶段显示，居于当前显示器顶部居中（距顶 16 DIP），
+        // 选区确立后立即收起，避免遮挡标注；重新选择区域（回到 Hovering）时自动恢复。
+        bool showShapeModeCapsule = !IsPinEditMode && !_hasSelection && _state == OverlayState.Hovering;
+        if (showShapeModeCapsule)
+        {
+            ShapeModeCapsule.Visibility = Visibility.Visible;
+            ShapeModeCapsule.Measure(new WpfSize(double.PositiveInfinity, double.PositiveInfinity));
+            WpfSize shapeCapsule = ShapeModeCapsule.DesiredSize;
+            const double shapeEdge = 4.0;
+            double sx = ClampD(
+                selectionMonitor.Left + (selectionMonitor.Width - shapeCapsule.Width) * 0.5,
+                selectionMonitor.Left + shapeEdge,
+                selectionMonitor.Right - shapeCapsule.Width - shapeEdge);
+            double sy = ClampD(
+                selectionMonitor.Top + 16.0,
+                selectionMonitor.Top + shapeEdge,
+                selectionMonitor.Bottom - shapeCapsule.Height - shapeEdge);
+            PlaceElement(ShapeModeCapsule, sx, sy);
+            _shapeCapsuleRect = new WpfRect(sx, sy, shapeCapsule.Width, shapeCapsule.Height);
+        }
+        else
+        {
+            ShapeModeCapsule.Visibility = Visibility.Collapsed;
+            _shapeCapsuleRect = WpfRect.Empty;
+        }
+
         // 卡片位置随选区/状态变化后，先刷新是否悬停在工具条上，再刷新文字悬停提示、字号胶囊与放大镜。
         _pointerOverChrome = IsPointerOverChrome(_cursorDip);
         UpdateHoveredText(_cursorDip);
@@ -4458,7 +5218,7 @@ public partial class CaptureOverlayWindow : Window
         if (_layersReady && !_closed && !_isEditingText && _gesture == GestureMode.None && _pointerInside && !_pointerOverChrome &&
             _hasSelection && (_state == OverlayState.Selected || _state == OverlayState.Drawing) &&
             (_activeTool == AnnotationToolKind.None || _activeTool == AnnotationToolKind.Text) &&
-            _scaleX > 0 && _scaleY > 0 && IsInsideSelectionDip(pos))
+            _scaleX > 0 && _scaleY > 0 && IsInsideActiveSelectionDip(pos))
         {
             var imgPt = new WpfPoint(pos.X / _scaleX, pos.Y / _scaleY);
             TextAnnotation? hit = AnnotationRenderer.HitTestText(_engine.Items, imgPt, 6.0);
@@ -4581,7 +5341,11 @@ public partial class CaptureOverlayWindow : Window
             visibleItems = filtered;
         }
 
-        dc.PushClip(new RectangleGeometry(clip));
+        Geometry clipGeometry = IsPolygonSelectionActive
+            ? PolygonSelectionPolicy.BuildPolygonGeometry(_activePolygonPoints!, _scaleX, _scaleY, 0, 0)
+            : new RectangleGeometry(clip);
+        clipGeometry.Freeze();
+        dc.PushClip(clipGeometry);
         try
         {
             AnnotationRenderer.RenderAnnotations(
@@ -4652,6 +5416,52 @@ public partial class CaptureOverlayWindow : Window
             return;
 
         var full = new WpfRect(0, 0, width, height);
+        var fullGeometry = new RectangleGeometry(full);
+        fullGeometry.Freeze();
+
+        // 多边形选区（已闭合，Selected / Drawing）优先于矩形处理：暗罩精准挖空多边形内部。
+        if (IsPolygonSelectionActive && (_state == OverlayState.Selected || _state == OverlayState.Drawing))
+        {
+            var polygon = PolygonSelectionPolicy.BuildPolygonGeometry(_activePolygonPoints!, _scaleX, _scaleY, 0, 0);
+            var combined = new CombinedGeometry(GeometryCombineMode.Exclude, fullGeometry, polygon);
+            combined.Freeze();
+            dc.DrawGeometry(DimBrush, null, combined);
+            dc.DrawGeometry(null, AccentPen, polygon);
+            dc.DrawRectangle(null, PolygonGuideDashPen, ToDipRect(_selection));
+
+            if (_state == OverlayState.Selected && _activeTool == AnnotationToolKind.None)
+            {
+                IReadOnlyList<WpfPoint> points = _activePolygonPoints!;
+                for (int i = 0; i < points.Count; i++)
+                {
+                    var center = new WpfPoint(points[i].X * _scaleX, points[i].Y * _scaleY);
+                    bool highlighted = i == _hoveredVertexIndex ||
+                                       (_gesture == GestureMode.PolygonVertexDrag && i == _activeVertexIndex);
+                    if (highlighted)
+                    {
+                        dc.DrawEllipse(null, HoverGlowPen, center, 12.0, 12.0);
+                        dc.DrawEllipse(HoverAnchorBrush, AccentPen, center, 6.0, 6.0);
+                    }
+                    else
+                    {
+                        dc.DrawEllipse(WhiteBrush, AnchorBorderPen, center, 4.0, 4.0);
+                    }
+                }
+            }
+            return;
+        }
+
+        // 多边形 / 套索草稿态：整屏保持暗罩，自绘折线 / 轨迹、闭合预览与首点吸附高亮。
+        if (!IsPinEditMode && !_hasSelection && _state == OverlayState.Hovering && _shapeMode != SelectionShapeMode.Rectangle)
+        {
+            dc.DrawGeometry(DimBrush, null, fullGeometry);
+            if (_shapeMode == SelectionShapeMode.Polygon)
+                RenderPolygonDraftChrome(dc);
+            else if (_shapeMode == SelectionShapeMode.Freeform)
+                RenderFreeformDraftChrome(dc);
+            return;
+        }
+
         WpfRect? cutout = GetCutoutDipRect();
         Geometry dimGeometry;
 
@@ -4660,25 +5470,23 @@ public partial class CaptureOverlayWindow : Window
             WpfRect inner = WpfRect.Intersect(full, cutout.Value);
             if (inner.Width > 0 && inner.Height > 0)
             {
+                var innerGeometry = new RectangleGeometry(inner);
+                innerGeometry.Freeze();
                 var combined = new CombinedGeometry(
                     GeometryCombineMode.Exclude,
-                    new RectangleGeometry(full),
-                    new RectangleGeometry(inner));
+                    fullGeometry,
+                    innerGeometry);
                 combined.Freeze();
                 dimGeometry = combined;
             }
             else
             {
-                var whole = new RectangleGeometry(full);
-                whole.Freeze();
-                dimGeometry = whole;
+                dimGeometry = fullGeometry;
             }
         }
         else
         {
-            var whole = new RectangleGeometry(full);
-            whole.Freeze();
-            dimGeometry = whole;
+            dimGeometry = fullGeometry;
         }
 
         dc.DrawGeometry(DimBrush, null, dimGeometry);
@@ -4709,6 +5517,117 @@ public partial class CaptureOverlayWindow : Window
                 AnchorHalfSize * 2,
                 AnchorHalfSize * 2));
         }
+    }
+
+    private void RenderPolygonDraftChrome(DrawingContext dc)
+    {
+        IReadOnlyList<WpfPoint> points = _polygonDraftPoints;
+        if (points.Count == 0)
+            return;
+
+        var firstDip = new WpfPoint(points[0].X * _scaleX, points[0].Y * _scaleY);
+        WpfPoint? previewDip = _hasShapePreviewPoint
+            ? new WpfPoint(_shapePreviewImagePoint.X * _scaleX, _shapePreviewImagePoint.Y * _scaleY)
+            : null;
+
+        // 已落点折线 + 末顶点到鼠标的实时预览线。
+        var path = new StreamGeometry();
+        using (StreamGeometryContext ctx = path.Open())
+        {
+            ctx.BeginFigure(firstDip, isFilled: false, isClosed: false);
+            for (int i = 1; i < points.Count; i++)
+                ctx.LineTo(new WpfPoint(points[i].X * _scaleX, points[i].Y * _scaleY), isStroked: true, isSmoothJoin: false);
+            if (previewDip.HasValue)
+                ctx.LineTo(previewDip.Value, isStroked: true, isSmoothJoin: false);
+        }
+        path.Freeze();
+        dc.DrawGeometry(null, ShapeShadowPen, path);
+        dc.DrawGeometry(null, AccentPen, path);
+
+        // 命中首点 ≤ 12px：虚线提示闭合，首点放大高亮。
+        if (_polygonSnapCloseCandidate && points.Count >= 3 && previewDip.HasValue)
+        {
+            var closeHint = new StreamGeometry();
+            using (StreamGeometryContext ctx = closeHint.Open())
+            {
+                ctx.BeginFigure(previewDip.Value, isFilled: false, isClosed: false);
+                ctx.LineTo(firstDip, isStroked: true, isSmoothJoin: false);
+            }
+            closeHint.Freeze();
+            dc.DrawGeometry(null, ShapeCloseDashPen, closeHint);
+        }
+
+        for (int i = 0; i < points.Count; i++)
+        {
+            var center = new WpfPoint(points[i].X * _scaleX, points[i].Y * _scaleY);
+            if (i == 0 && _polygonSnapCloseCandidate && points.Count >= 3)
+            {
+                dc.DrawEllipse(null, HoverGlowPen, center, 14.0, 14.0);
+                dc.DrawEllipse(HoverAnchorBrush, AccentPen, center, 9.5, 9.5);
+            }
+            else
+            {
+                dc.DrawEllipse(WhiteBrush, AnchorBorderPen, center, 3.8, 3.8);
+            }
+        }
+    }
+
+    private void RenderFreeformDraftChrome(DrawingContext dc)
+    {
+        IReadOnlyList<WpfPoint> points = _freeformDraftPoints;
+        if (points.Count == 0)
+            return;
+
+        var firstDip = new WpfPoint(points[0].X * _scaleX, points[0].Y * _scaleY);
+        WpfPoint lastDip = new WpfPoint(points[^1].X * _scaleX, points[^1].Y * _scaleY);
+        WpfPoint endpoint = lastDip;
+        if (_hasShapePreviewPoint)
+        {
+            var preview = new WpfPoint(_shapePreviewImagePoint.X * _scaleX, _shapePreviewImagePoint.Y * _scaleY);
+            if (DistanceSquared(preview, lastDip) > 0.0001)
+            {
+                endpoint = preview;
+                var track = new StreamGeometry();
+                using (StreamGeometryContext ctx = track.Open())
+                {
+                    ctx.BeginFigure(firstDip, isFilled: false, isClosed: false);
+                    for (int i = 1; i < points.Count; i++)
+                        ctx.LineTo(new WpfPoint(points[i].X * _scaleX, points[i].Y * _scaleY), isStroked: true, isSmoothJoin: true);
+                    ctx.LineTo(preview, isStroked: true, isSmoothJoin: true);
+                }
+                track.Freeze();
+                dc.DrawGeometry(null, ShapeShadowPen, track);
+                dc.DrawGeometry(null, AccentPen, track);
+            }
+        }
+        if (endpoint == lastDip && points.Count >= 2)
+        {
+            var track = new StreamGeometry();
+            using (StreamGeometryContext ctx = track.Open())
+            {
+                ctx.BeginFigure(firstDip, isFilled: false, isClosed: false);
+                for (int i = 1; i < points.Count; i++)
+                    ctx.LineTo(new WpfPoint(points[i].X * _scaleX, points[i].Y * _scaleY), isStroked: true, isSmoothJoin: true);
+            }
+            track.Freeze();
+            dc.DrawGeometry(null, ShapeShadowPen, track);
+            dc.DrawGeometry(null, AccentPen, track);
+        }
+
+        // 实时虚线从当前末端回到起点，提示松手后的闭合结果。
+        if (points.Count >= 2 && DistanceSquared(endpoint, firstDip) > 0.0001)
+        {
+            var closeHint = new StreamGeometry();
+            using (StreamGeometryContext ctx = closeHint.Open())
+            {
+                ctx.BeginFigure(endpoint, isFilled: false, isClosed: false);
+                ctx.LineTo(firstDip, isStroked: true, isSmoothJoin: false);
+            }
+            closeHint.Freeze();
+            dc.DrawGeometry(null, ShapeCloseDashPen, closeHint);
+        }
+
+        dc.DrawEllipse(HoverAnchorBrush, AccentPen, firstDip, 5.0, 5.0);
     }
 
     private void RenderMagnifierOverlay(DrawingContext dc, double width, double height)
@@ -4804,6 +5723,7 @@ public partial class CaptureOverlayWindow : Window
         OptionsCard.Effect = CreateThemeShadow(14, 3, 0.42, 0.20, isDarkTheme, lightShadow);
         FontSizePopupCard.Effect = CreateThemeShadow(18, 4, 0.55, 0.24, isDarkTheme, lightShadow);
         TextEditSizeCapsule.Effect = CreateThemeShadow(10, 2, 0.32, 0.18, isDarkTheme, lightShadow);
+        ShapeModeCapsule.Effect = CreateThemeShadow(10, 2, 0.32, 0.18, isDarkTheme, lightShadow);
 
         if (_layersReady)
         {
@@ -4876,6 +5796,20 @@ public partial class CaptureOverlayWindow : Window
             DashStyle = new DashStyle(new double[] { 4.0, 3.0 }, 0.0),
             DashCap = PenLineCap.Flat,
             LineJoin = PenLineJoin.Miter
+        };
+        pen.Freeze();
+        return pen;
+    }
+
+    private static WpfPen CreateShapeDashPen(WpfBrush brush, double thickness, double dash, double gap)
+    {
+        var pen = new WpfPen(brush, thickness)
+        {
+            DashStyle = new DashStyle(new double[] { dash, gap }, 0.0),
+            DashCap = PenLineCap.Flat,
+            LineJoin = PenLineJoin.Round,
+            StartLineCap = PenLineCap.Round,
+            EndLineCap = PenLineCap.Round
         };
         pen.Freeze();
         return pen;

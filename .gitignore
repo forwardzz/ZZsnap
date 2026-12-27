@@ -8,3 +8,6 @@ TestResults/
 .vs/
 *.user
 *.suo
+
+# Agent scratch (temporary logs / scripts)
+_agent_tmp/

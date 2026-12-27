@@ -641,10 +641,11 @@ internal static partial class Program
                     byLabel[label] = mi;
                 }
             }
-            string[] expectedMenu = { "矩形", "椭圆", "箭头", "画笔", "马赛克", "文字", "序号笔", "荧光笔", "撤销", "重做", "钉在桌面", "保存", "完成", "隐藏工具栏", "重新选择区域", "退出截图" };
+            string[] expectedMenu = { "矩形", "椭圆", "箭头", "画笔", "马赛克", "文字", "序号笔", "荧光笔", "撤销", "重做", "识别文字", "滚动长截图", "钉在桌面", "保存", "完成", "隐藏工具栏", "重新选择区域", "退出截图" };
             foreach (string label in expectedMenu)
                 Assert(byLabel.ContainsKey(label), $"context menu missing item '{label}'; actual=[{string.Join(", ", menuLabels)}]");
-            Assert(menuLabels.Count == 16 && separatorCount == 2, $"context menu should have 16 action items + 2 separators, got {menuLabels.Count}+{separatorCount}: [{string.Join(", ", menuLabels)}]");
+            Assert(menuLabels.Count == 18 && separatorCount == 2, $"context menu should have 18 action items + 2 separators, got {menuLabels.Count}+{separatorCount}: [{string.Join(", ", menuLabels)}]");
+            Assert(byLabel.ContainsKey("识别文字") && byLabel.ContainsKey("滚动长截图"), $"P1 context menu must explicitly expose 识别文字 and 滚动长截图, got [{string.Join(", ", menuLabels)}]");
             Assert(!byLabel.ContainsKey("显示工具栏"), "toolbar is visible, menu should offer 隐藏工具栏 only");
             Assert(byLabel["撤销"].IsEnabled && !byLabel["重做"].IsEnabled, $"undo should be enabled and redo disabled after fresh commit: undo={byLabel["撤销"].IsEnabled}, redo={byLabel["重做"].IsEnabled}");
             foreach (string label in new[] { "钉在桌面", "保存", "完成", "隐藏工具栏", "重新选择区域", "退出截图" })
