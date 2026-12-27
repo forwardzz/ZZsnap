@@ -1,6 +1,6 @@
-# QQSnap
+# ZZsnap
 
-一款对标 QQ 自带截图核心体验的 Windows 原生轻量级截图工具（基于 .NET 10 WPF + Win32 P/Invoke，零外部 NuGet 依赖）。
+一款 Windows 原生轻量级截图工具（基于 .NET 10 WPF + Win32 P/Invoke，零外部 NuGet 依赖）。
 
 ## 核心功能
 - **系统托盘常驻 & 全局热键**：默认 `Ctrl + Alt + A` 秒级唤起（可在设置中自定义热键与开机自启动）。
@@ -22,16 +22,16 @@
 
 ## 快速构建与运行
 ```bash
-dotnet build QQSnap/src/QQSnap/QQSnap.csproj -c Release
-dotnet run --project QQSnap/src/QQSnap/QQSnap.csproj
+dotnet build ZZsnap/src/ZZsnap/ZZsnap.csproj -c Release
+dotnet run --project ZZsnap/src/ZZsnap/ZZsnap.csproj
 ```
 
 ## 运行自动化测试
 ```bash
-dotnet run --project QQSnap/tests/QQSnap.Tests/QQSnap.Tests.csproj
+dotnet run --project ZZsnap/tests/ZZsnap.Tests/ZZsnap.Tests.csproj
 ```
 
 ## 打包为单文件 exe
 ```bash
-dotnet publish QQSnap/src/QQSnap/QQSnap.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -o QQSnap/dist
+dotnet publish ZZsnap/src/ZZsnap/ZZsnap.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -o ZZsnap/dist
 ```
