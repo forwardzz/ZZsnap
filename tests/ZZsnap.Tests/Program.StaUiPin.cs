@@ -113,6 +113,7 @@ internal static partial class Program
             Console.WriteLine($"  [DIAG] PinWindow hwnd=0x{hwnd.ToInt64():X} backend='{pin.RendererBackend}' D2D={pin.IsDirect2DActive} frames={pin.RenderedFrameCount} bounds={pin.CurrentVirtualPhysicalBounds} layered={pin.IsWindowLayered} vsyncThreads={PinWindow.LiveVsyncThreadCount} comRefs={pin.LiveComRefCount} lastErr='{pin.RendererLastError}'");
 
             // 1) 初始文档状态
+            EnsureDirect2DOrSkip(pin.IsDirect2DActive, pin.IsGdiFallbackActive, "TestPinWindowSta");
             Assert(pin.IsDirect2DActive, $"PinWindow should use Direct2D hardware path, backend='{pin.RendererBackend}', lastError='{pin.RendererLastError}'");
             Assert(pin.RendererBackend.Contains("Direct2D", StringComparison.OrdinalIgnoreCase), $"unexpected renderer backend: {pin.RendererBackend}");
             Assert(pin.BaseImage.PixelWidth == W0 && pin.BaseImage.PixelHeight == H0 && ReadBgra(pin.BaseImage).SequenceEqual(basePx), "initial BaseImage must be the clean base");
@@ -339,6 +340,7 @@ internal static partial class Program
             Pump(350);
             Direct2DPinRenderer newRenderer = GetField<Direct2DPinRenderer>(pin, "_renderer");
             Assert(!ReferenceEquals(oldRenderer, newRenderer), "UpdateDocument must rebuild a fresh renderer instance");
+            EnsureDirect2DOrSkip(pin.IsDirect2DActive, pin.IsGdiFallbackActive, "TestPinWindowSta UpdateDocument");
             Assert(pin.IsDirect2DActive, $"Direct2D must remain active after UpdateDocument, backend='{pin.RendererBackend}', lastError='{pin.RendererLastError}'");
             Assert(pin.RendererBackend.Contains("Direct2D", StringComparison.OrdinalIgnoreCase), "backend after UpdateDocument should be Direct2D");
             Assert(newRenderer.LiveComRefCount > 0, $"new renderer should hold COM refs, got {newRenderer.LiveComRefCount}");

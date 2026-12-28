@@ -223,6 +223,10 @@ public partial class CaptureOverlayWindow : Window
     private int _hoveredVertexIndex = -1;
     private int _activeVertexIndex = -1;
     private bool _suppressNextSelectedDoubleClick;
+    private bool _suppressDoubleClickCompleteAfterTextCommit;
+    private WpfPoint _suppressDoubleClickCompletePoint;
+    private long _suppressDoubleClickCompleteUntilMs;
+    private const double SuppressDoubleClickCompleteRadiusDip = 12.0;
     private WpfRect _shapeCapsuleRect = WpfRect.Empty;
 
     private OverlayState _state = OverlayState.Hovering;
@@ -389,6 +393,8 @@ public partial class CaptureOverlayWindow : Window
         FontSizeInputBox.GotKeyboardFocus += OnFontSizeInputBoxGotKeyboardFocus;
         FontSizeInputBox.LostKeyboardFocus += OnFontSizeInputBoxLostKeyboardFocus;
         MosaicBlurSlider.ValueChanged += OnMosaicBlurSliderValueChanged;
+        // XAML 中的移动手柄 ToolTip 是字符串，不参与 RefreshToolTipTheme；替换成随主题刷新的 ToolTip 对象。
+        TextEditMoveHandle.ToolTip = CreateDarkToolTip("按住拖动移动文字");
         HookTextEditFrameInteractions();
 
         RootGrid.SizeChanged += OnRootGridSizeChanged;
@@ -890,6 +896,9 @@ public partial class CaptureOverlayWindow : Window
             RefreshToolTipTheme(button);
         foreach (Button button in _fontSizeItemButtons)
             RefreshToolTipTheme(button);
+        if (TextEditMoveHandle.ToolTip is string moveHandleTipText)
+            TextEditMoveHandle.ToolTip = CreateDarkToolTip(moveHandleTipText);
+        RefreshToolTipTheme(TextEditMoveHandle);
     }
 
     private void UpdateToolbarStates()
@@ -1629,6 +1638,7 @@ public partial class CaptureOverlayWindow : Window
     {
         if (IsPinEditMode || _hasSelection || _state != OverlayState.Hovering)
             return;
+        ClearSuppressedDoubleClickComplete();
         if (_gesture == GestureMode.FreeformSelect)
         {
             _gesture = GestureMode.None;
@@ -2111,7 +2121,22 @@ public partial class CaptureOverlayWindow : Window
         if (_isEditingText)
             return;
         if (_pointerOverChrome)
+        {
+            ClearSuppressedDoubleClickComplete();
             return;
+        }
+        if (e.ClickCount >= 2)
+        {
+            if (TryConsumeSuppressedDoubleClickComplete(pos))
+            {
+                e.Handled = true;
+                return;
+            }
+        }
+        else
+        {
+            ClearSuppressedDoubleClickComplete();
+        }
 
         switch (_state)
         {
@@ -2199,20 +2224,6 @@ public partial class CaptureOverlayWindow : Window
                     break;
                 }
 
-                if (e.ClickCount >= 2 && IsInsideSelectionDip(pos))
-                {
-                    TextAnnotation? hitOnDoubleClick = HitTestTextAtDip(pos);
-                    if (hitOnDoubleClick is not null)
-                    {
-                        EnterTextToolAndEditExisting(hitOnDoubleClick);
-                        e.Handled = true;
-                        break;
-                    }
-                    e.Handled = true;
-                    CompleteFromDoubleClick();
-                    break;
-                }
-
                 int anchor = HitTestAnchor(pos);
                 if (anchor >= 0)
                 {
@@ -2226,6 +2237,19 @@ public partial class CaptureOverlayWindow : Window
                     _chromeLayer.InvalidateVisual();
                     LayoutOverlays();
                     e.Handled = true;
+                }
+                else if (e.ClickCount >= 2 && IsInsideSelectionDip(pos))
+                {
+                    TextAnnotation? hitOnDoubleClick = HitTestTextAtDip(pos);
+                    if (hitOnDoubleClick is not null)
+                    {
+                        EnterTextToolAndEditExisting(hitOnDoubleClick);
+                        e.Handled = true;
+                        break;
+                    }
+                    e.Handled = true;
+                    CompleteFromDoubleClick();
+                    break;
                 }
                 else if (IsInsideSelectionDip(pos))
                 {
@@ -2530,9 +2554,14 @@ public partial class CaptureOverlayWindow : Window
         {
             int moveDx = nx - start.X;
             int moveDy = ny - start.Y;
-            for (int i = 0; i < startPolygon.Count; i++)
-                _activePolygonPoints[i] = new WpfPoint(startPolygon[i].X + moveDx, startPolygon[i].Y + moveDy);
+            SetTranslatedPolygonPoints(_activePolygonPoints, startPolygon, moveDx, moveDy);
         }
+    }
+
+    private static void SetTranslatedPolygonPoints(List<WpfPoint> target, List<WpfPoint> source, int dx, int dy)
+    {
+        for (int i = 0; i < target.Count && i < source.Count; i++)
+            target[i] = new WpfPoint(source[i].X + dx, source[i].Y + dy);
     }
 
     private void AbortGesture()
@@ -2713,6 +2742,7 @@ public partial class CaptureOverlayWindow : Window
 
     private void ToggleOrSelectTool(AnnotationToolKind kind)
     {
+        ClearSuppressedDoubleClickComplete();
         if (_engine.ActiveDraft is not null)
             _engine.CancelDraft();
 
@@ -2985,9 +3015,13 @@ public partial class CaptureOverlayWindow : Window
             : new PhysicalRect(0, 0, _desktop.VirtualBounds.Width, _desktop.VirtualBounds.Height);
         int nx = Math.Clamp(_selection.X + dx, limits.Left, Math.Max(limits.Left, limits.Right - _selection.Width));
         int ny = Math.Clamp(_selection.Y + dy, limits.Top, Math.Max(limits.Top, limits.Bottom - _selection.Height));
-        if (nx == _selection.X && ny == _selection.Y)
+        int actualDx = nx - _selection.X;
+        int actualDy = ny - _selection.Y;
+        if (actualDx == 0 && actualDy == 0)
             return;
         _selection = new PhysicalRect(nx, ny, _selection.Width, _selection.Height);
+        if (_activePolygonPoints is { Count: >= 3 } polygonPoints)
+            SetTranslatedPolygonPoints(polygonPoints, polygonPoints, actualDx, actualDy);
         _chromeLayer.InvalidateVisual();
         _annotationLayer.InvalidateVisual();
         LayoutOverlays();
@@ -2996,6 +3030,54 @@ public partial class CaptureOverlayWindow : Window
     // =====================================================================
     // 行内文字标注（新建 / 重编已有 / 拖拽移动 / 四角连续缩放）
     // =====================================================================
+
+    private void SuppressDoubleClickCompleteAt(WpfPoint pos)
+    {
+        _suppressDoubleClickCompleteAfterTextCommit = true;
+        _suppressDoubleClickCompletePoint = pos;
+        _suppressDoubleClickCompleteUntilMs = Environment.TickCount64 + Math.Max(System.Windows.Forms.SystemInformation.DoubleClickTime, 200) + 150;
+    }
+
+    private bool TryConsumeSuppressedDoubleClickComplete(WpfPoint pos)
+    {
+        if (!_suppressDoubleClickCompleteAfterTextCommit)
+            return false;
+        if (Environment.TickCount64 > _suppressDoubleClickCompleteUntilMs
+            || Math.Abs(pos.X - _suppressDoubleClickCompletePoint.X) > SuppressDoubleClickCompleteRadiusDip
+            || Math.Abs(pos.Y - _suppressDoubleClickCompletePoint.Y) > SuppressDoubleClickCompleteRadiusDip)
+        {
+            ClearSuppressedDoubleClickComplete();
+            return false;
+        }
+        return true;
+    }
+
+    private void ClearSuppressedDoubleClickComplete()
+    {
+        _suppressDoubleClickCompleteAfterTextCommit = false;
+    }
+
+    private bool IsPointInsideTextEditInteractionBounds(WpfPoint pos)
+    {
+        if (!_isEditingText || _scaleX <= 0 || _scaleY <= 0)
+            return false;
+        double left = _textEditImgX * _scaleX;
+        double top = _textEditImgY * _scaleY;
+        double width = double.IsFinite(TextEditFrame.Width) && TextEditFrame.Width > 0
+            ? TextEditFrame.Width
+            : (double.IsFinite(InlineTextBox.Width) ? InlineTextBox.Width : 0.0);
+        double height = double.IsFinite(TextEditFrame.Height) && TextEditFrame.Height > 0
+            ? TextEditFrame.Height
+            : (double.IsFinite(InlineTextBox.Height) ? InlineTextBox.Height : 0.0);
+        if (width <= 0 || height <= 0)
+            return false;
+        // 交互件并非全部落在外框矩形内：顶部移动手柄（Margin 0,-15,0,0、Height 12）、四边 4px 抓手、四角 8px 手柄各外探 4px。
+        // 预留少量容差，覆盖 150% DPI 舍入与命中边界，避免拖动移动/缩放手柄被误判为「文本框外点击」而提交编辑。
+        const double topExtent = 17.0;
+        const double sideExtent = 5.0;
+        return pos.X >= left - sideExtent && pos.X <= left + width + sideExtent
+            && pos.Y >= top - topExtent && pos.Y <= top + height + sideExtent;
+    }
 
     private void HookTextEditFrameInteractions()
     {
@@ -3014,6 +3096,7 @@ public partial class CaptureOverlayWindow : Window
 
     private void BeginTextEditing(WpfPoint imagePoint)
     {
+        ClearSuppressedDoubleClickComplete();
         _editingExistingTextId = null;
         _editingOriginalTextSnapshot = null;
         _hoveredTextId = null;
@@ -3106,6 +3189,7 @@ public partial class CaptureOverlayWindow : Window
             return;
         if (!_hasSelection || _scaleX <= 0 || _scaleY <= 0)
             return;
+        ClearSuppressedDoubleClickComplete();
         SyncTextStyleFromExisting(existing);
         SetFontSizePopupOpen(false);
         _editingExistingTextId = existing.Id;
@@ -3338,27 +3422,52 @@ public partial class CaptureOverlayWindow : Window
         int caret = _textEditDragStartCaret;
         int selectionStart = _textEditDragStartSelectionStart;
         int selectionLength = _textEditDragStartSelectionLength;
-        InlineTextBox.Focus();
-        Keyboard.Focus(InlineTextBox);
+        ApplyInlineTextFocusAndSelection(caret, selectionStart, selectionLength);
         Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
         {
-            if (_closed || !_isEditingText)
+            if (!CanRestoreInlineTextFocusFromDrag())
                 return;
-            InlineTextBox.Focus();
-            Keyboard.Focus(InlineTextBox);
-            int length = InlineTextBox.Text?.Length ?? 0;
-            if (selectionLength > 0)
+            ApplyInlineTextFocusAndSelection(caret, selectionStart, selectionLength);
+            // 窗口激活/输入法/150% DPI 下，输入优先级之后焦点可能再次被 RootGrid 回收；
+            // 下一空闲轮次只在焦点仍属于窗口自身或文字外框、且未切到字号输入框等其它控件时再兜底一次。
+            Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, new Action(() =>
             {
-                int start = Math.Clamp(selectionStart, 0, length);
-                int len = Math.Clamp(selectionLength, 0, length - start);
-                if (len > 0)
-                {
-                    InlineTextBox.Select(start, len);
+                if (!CanRestoreInlineTextFocusFromDrag() || ReferenceEquals(Keyboard.FocusedElement, InlineTextBox))
                     return;
-                }
-            }
-            InlineTextBox.CaretIndex = Math.Clamp(caret, 0, length);
+                ApplyInlineTextFocusAndSelection(caret, selectionStart, selectionLength);
+            }));
         }));
+    }
+
+    private bool CanRestoreInlineTextFocusFromDrag()
+    {
+        if (_closed || !_isEditingText || _textEditDrag != TextEditDragMode.None)
+            return false;
+        DependencyObject? focused = Keyboard.FocusedElement as DependencyObject;
+        if (focused is null || ReferenceEquals(focused, this) || ReferenceEquals(focused, InlineTextBox))
+            return true;
+        if (IsDescendantOf(focused, TextEditFrame))
+            return true;
+        // 焦点已切到字号输入框、工具按钮等其它控件时不抢焦点。
+        return focused is not System.Windows.Controls.Control;
+    }
+
+    private void ApplyInlineTextFocusAndSelection(int caret, int selectionStart, int selectionLength)
+    {
+        InlineTextBox.Focus();
+        Keyboard.Focus(InlineTextBox);
+        int length = InlineTextBox.Text?.Length ?? 0;
+        if (selectionLength > 0)
+        {
+            int start = Math.Clamp(selectionStart, 0, length);
+            int len = Math.Clamp(selectionLength, 0, length - start);
+            if (len > 0)
+            {
+                InlineTextBox.Select(start, len);
+                return;
+            }
+        }
+        InlineTextBox.CaretIndex = Math.Clamp(caret, 0, length);
     }
 
     /// <summary>移动时把整个文字框夹紧在当前选区内（图像像素坐标系）。</summary>
@@ -3590,9 +3699,19 @@ public partial class CaptureOverlayWindow : Window
         if (insideTextBox || insideTextFrame || insideOptions || insidePopup)
             return;
 
+        // 几何兜底：150% DPI / 命中层级异常时 OriginalSource 可能落到外框之外，
+        // 但指针实际正按在文字框、移动手柄或四角缩放手柄上，此时绝不提交编辑。
+        if (!insideToolbar && !_pointerOverChrome &&
+            (_textEditDrag != TextEditDragMode.None || IsPointInsideTextEditInteractionBounds(pos)))
+            return;
+
         // 仅点击画布其他区域或主工具栏时才提交文字。
         bool canvasClick = !insideToolbar && IsInsideSelectionDip(pos) && !IsPointerOverChrome(pos);
         CommitTextEditing();
+        // 编辑态点框外提交后，紧随的第二次点击（ClickCount>=2）不得误触发双击完成截图/贴图应用；
+        // 记录提交点与时间窗，由根处理器消费；下一次普通单击、切换工具/形状模式或超时后自动失效。
+        if (!insideToolbar)
+            SuppressDoubleClickCompleteAt(pos);
         // 正在编辑 A 时点击另一处已有文字 B：提交 A 后立即打开 B 继续编辑（同一击不丢）。
         if (canvasClick && _state == OverlayState.Drawing && _activeTool == AnnotationToolKind.Text && !_isEditingText)
         {
@@ -3658,7 +3777,12 @@ public partial class CaptureOverlayWindow : Window
 
         if (_isEditingText)
         {
-            CancelTextEditing();
+            // 右键点在文本框（或其视觉子树）内：放行 WPF TextBox 原生右键菜单（复制/粘贴/剪切），不取消编辑。
+            DependencyObject? rightSource = e.OriginalSource as DependencyObject;
+            if (IsDescendantOf(rightSource, InlineTextBox))
+                return;
+            // 文本框外右键：提交当前输入（仅 Esc 丢弃），并拦截事件避免继续冒泡触发取消选区/退出覆盖层。
+            CommitTextEditing();
             e.Handled = true;
             return;
         }

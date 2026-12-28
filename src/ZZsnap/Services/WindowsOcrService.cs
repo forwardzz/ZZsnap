@@ -260,7 +260,42 @@ public sealed class WindowsOcrService : IOcrService
         int stride = (int)strideLong;
         var pixels = new byte[(int)totalLong];
         ocrBitmap.CopyPixels(pixels, stride, 0);
+        FlattenPremultipliedBgraOnWhite(pixels);
         return (pixels, ocrWidth, ocrHeight);
+    }
+
+    /// <summary>供单元测试注入自定义图像后验证 OCR 像素预处理（Pbgra32 展平白底 + 尺寸缩放）。</summary>
+    internal static (byte[] Pixels, int Width, int Height) PreparePixelsForOcr(
+        BitmapSource image,
+        int maxImageDimension = DefaultMaxImageDimension)
+    {
+        ArgumentNullException.ThrowIfNull(image);
+        return PreparePixels(image, image.PixelWidth, image.PixelHeight, maxImageDimension);
+    }
+
+    /// <summary>
+    /// 将 Pbgra32 预乘像素（B,G,R,A 四字节序）就地展平到纯白底并将 Alpha 置为 255：
+    /// 预乘数据满足 premult = src * a / 255，白色合成结果 = premult + (255 - a)。
+    /// 全透明 (0,0,0,0) → (255,255,255,255)；不透明像素原样保留；半透明抗锯齿边缘平滑过渡。
+    /// </summary>
+    internal static void FlattenPremultipliedBgraOnWhite(byte[] pixels)
+    {
+        ArgumentNullException.ThrowIfNull(pixels);
+        int opaqueLength = pixels.Length - (pixels.Length % 4);
+        for (int i = 0; i < opaqueLength; i += 4)
+        {
+            int alpha = pixels[i + 3];
+            if (alpha == 255)
+                continue;
+            int inverseAlpha = 255 - alpha;
+            int blue = pixels[i] + inverseAlpha;
+            int green = pixels[i + 1] + inverseAlpha;
+            int red = pixels[i + 2] + inverseAlpha;
+            pixels[i] = (byte)(blue > 255 ? 255 : blue);
+            pixels[i + 1] = (byte)(green > 255 ? 255 : green);
+            pixels[i + 2] = (byte)(red > 255 ? 255 : red);
+            pixels[i + 3] = 255;
+        }
     }
 
     private static unsafe OcrRecognitionResult RecognizeCore(

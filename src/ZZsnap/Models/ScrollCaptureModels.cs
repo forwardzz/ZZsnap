@@ -30,7 +30,8 @@ public sealed record StitchFrameResult(
     int TotalHeight,
     int FrameCount,
     int DetectedStickyTop,
-    int DetectedStickyBottom);
+    int DetectedStickyBottom,
+    bool IsLowTexture = false);
 
 public enum ScrollCaptureState
 {
@@ -51,4 +52,5 @@ public sealed record ScrollCaptureProgress(
     int FrameCount,
     int UnchangedStreak,
     string StatusText,
-    BitmapSource? PreviewThumbnail);
+    BitmapSource? PreviewThumbnail,
+    long Sequence = 0);

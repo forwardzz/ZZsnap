@@ -19,11 +19,47 @@ namespace ZZsnap.Tests;
 internal static partial class Program
 {
     private static int _passed;
+    private static int _skipped;
     private static int _failed;
+    private static bool _unitOnly;
+    private static string? _nameFilter;
 
     [STAThread]
-    private static int Main()
+    private static int Main(string[] args)
     {
+        for (int i = 0; i < args.Length; i++)
+        {
+            string arg = args[i];
+            if (arg == "--unit") _unitOnly = true;
+            else if (arg == "--all") _unitOnly = false;
+            else if (arg == "--filter")
+            {
+                if (i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i + 1]))
+                {
+                    Console.Error.WriteLine("--filter requires a non-empty test name substring");
+                    return 2;
+                }
+                _nameFilter = args[++i];
+            }
+            else if (arg.StartsWith("--filter=", StringComparison.Ordinal))
+            {
+                _nameFilter = arg.Substring("--filter=".Length);
+                if (string.IsNullOrWhiteSpace(_nameFilter))
+                {
+                    Console.Error.WriteLine("--filter requires a non-empty test name substring");
+                    return 2;
+                }
+            }
+            else
+            {
+                Console.Error.WriteLine($"Unknown argument: {arg}\nUsage: ZZsnap.Tests [--all|--unit] [--filter <substring>]");
+                return 2;
+            }
+        }
+        Console.WriteLine(_unitOnly
+            ? $"[INFO] mode=--unit filter={_nameFilter ?? "(none)"}"
+            : $"[INFO] mode=--all filter={_nameFilter ?? "(none)"}");
+
         Run("PhysicalRect.Normalize & Intersect & MultiMonitorNegativeCoords", TestPhysicalRect);
         Run("CapturedDesktop.PixelLookupAndCoordinateMapping", TestCapturedDesktop);
         Run("ScreenCaptureService.CropImagePixelsExactFidelity", TestCropImagePixels);
@@ -40,43 +76,78 @@ internal static partial class Program
         Run("AppSettings.PinHotkeyFormatCloneAndSettingsNormalization", TestAppSettingsPinHotkeyPersistence);
         Run("AnnotationEngine.SnapshotIsolationAndMutationsUndoRedo", TestAnnotationSnapshotUndoAndMutations);
         Run("AnnotationRenderer.TextMeasureHitTestAndPinEditDesktop", TestAnnotationRendererTextAndPinDesktop);
-        Run("CaptureOverlayWindow.FreeTextEditingSta", TestOverlayFreeTextEditingSta);
-        Run("CaptureOverlayWindow.PinSecondaryEditSta", TestOverlayPinSecondaryEditSta);
-        Run("PinWindow.HotkeysMenuUpdateDocumentAndLeakCheckSta", TestPinWindowHotkeysAndUpdateDocumentSta);
+        Run("CaptureOverlayWindow.FreeTextEditingSta", TestOverlayFreeTextEditingSta, requiresDesktop: true);
+        Run("CaptureOverlayWindow.PinSecondaryEditSta", TestOverlayPinSecondaryEditSta, requiresDesktop: true);
+        Run("PinWindow.HotkeysMenuUpdateDocumentAndLeakCheckSta", TestPinWindowHotkeysAndUpdateDocumentSta, requiresDesktop: true);
         Run("AppSettings.ThemeModesAndPersistence", TestAppSettingsThemeModesAndPersistence);
         Run("AnnotationGeometryPolicy.ApplyConstraint", TestAnnotationGeometryPolicy);
         Run("AnnotationEngine.NumberMarkerSequenceAndRender", TestNumberMarkerSequenceAndRender);
         Run("AnnotationRenderer.HighlighterUniformOpacity", TestHighlighterUniformOpacity);
         Run("PinHoverToolbarLayout.GeometryAndHitTest", TestPinHoverToolbarLayout);
-        Run("CaptureOverlayWindow.P0FeaturesSta", TestCaptureOverlayP0FeaturesSta);
-        Run("PinWindow.P0HoverBarAndThemeSta", TestPinWindowP0HoverBarAndThemeSta);
-        Run("SettingsWindow.ThemeModeSta", TestSettingsWindowThemeModeSta);
+        Run("CaptureOverlayWindow.P0FeaturesSta", TestCaptureOverlayP0FeaturesSta, requiresDesktop: true);
+        Run("PinWindow.P0HoverBarAndThemeSta", TestPinWindowP0HoverBarAndThemeSta, requiresDesktop: true);
+        Run("SettingsWindow.ThemeModeSta", TestSettingsWindowThemeModeSta, requiresDesktop: true);
         Run("OcrTextFormatter.CjkEnglishPunctuationAndDocument", TestOcrTextFormatter);
         Run("WindowsOcrService.RealOfflineRecognitionScaleAndZeroLeak", TestWindowsOcrRealScaleAndLeak);
         Run("VerticalImageStitcher.MultiStepStickyBarsAndEdgeCases", TestVerticalImageStitcherCases);
         Run("ScrollCaptureDriver.AutoManualPauseCancelAndCallbackSafety", TestScrollCaptureDriver);
         Run("AppSettings.P1PersistenceBackwardCompatibility", TestAppSettingsP1Persistence);
-        Run("CaptureOverlayWindow.P1OcrAndScrollActionsSta", TestCaptureOverlayP1ActionsSta);
-        Run("OcrResultWindow.RealOcrThemeCopyExportAndSwitchLangSta", TestOcrResultWindowSta);
-        Run("ScrollCaptureWindowAndPinOcr.EndToEndSta", TestScrollWindowAndPinOcrSta);
+        Run("CaptureOverlayWindow.P1OcrAndScrollActionsSta", TestCaptureOverlayP1ActionsSta, requiresDesktop: true);
+        Run("OcrResultWindow.RealOcrThemeCopyExportAndSwitchLangSta", TestOcrResultWindowSta, requiresDesktop: true);
+        Run("ScrollCaptureWindowAndPinOcr.EndToEndSta", TestScrollWindowAndPinOcrSta, requiresDesktop: true);
         Run("PolygonSelectionPolicy.SimplifyAreaPointInAndFlatten", TestPolygonSelectionPolicyP2);
         Run("AnnotationRenderer.PolygonTransparentClipAndLocalComposite", TestAnnotationRendererPolygonClipAndLocalCompositeP2);
-        Run("PinQuickAnnotateBarWindow.NonActivatingThemeAndPositioningSta", TestPinQuickAnnotateBarP2Sta);
-        Run("CaptureOverlayWindow.P2PolygonFreeformAndTransparentExportSta", TestCaptureOverlayP2PolygonSta);
-        Run("PinWindow.P2QuickAnnotateAndTransparentDisplaySta", TestPinWindowP2QuickAnnotateSta);
-        Run("PinWindow.P2QuickAnnotateToFullSecondaryEditRoundtripSta", TestPinWindowP2QuickToSecondaryEditRoundtripSta);
+        Run("PinQuickAnnotateBarWindow.NonActivatingThemeAndPositioningSta", TestPinQuickAnnotateBarP2Sta, requiresDesktop: true);
+        Run("CaptureOverlayWindow.P2PolygonFreeformAndTransparentExportSta", TestCaptureOverlayP2PolygonSta, requiresDesktop: true);
+        Run("PinWindow.P2QuickAnnotateAndTransparentDisplaySta", TestPinWindowP2QuickAnnotateSta, requiresDesktop: true);
+        Run("PinWindow.P2QuickAnnotateToFullSecondaryEditRoundtripSta", TestPinWindowP2QuickToSecondaryEditRoundtripSta, requiresDesktop: true);
+        Run("ReviewFix.P1_01_PolygonNudgeClampAndTransparentExportSta", TestReviewP1_01_PolygonNudgeClampAndTransparentExport, requiresDesktop: true);
+        Run("ReviewFix.P1_02_TextEditingRightClickAndEscSta", TestReviewP1_02_TextEditingRightClickAndEsc, requiresDesktop: true);
+        Run("ReviewFix.P1_03_TextEditingDoubleClickSuppressSta", TestReviewP1_03_TextEditingDoubleClickSuppress, requiresDesktop: true);
+        Run("ReviewFix.P1_04_PinHoverBarInvisibleHitTest", TestReviewP1_04_PinHoverBarInvisibleHitTest, requiresDesktop: true);
+        Run("ReviewFix.P1_05_PinQuickUndoRedoDraftIsolationSta", TestReviewP1_05_PinQuickUndoRedoDraftIsolation, requiresDesktop: true);
+        Run("ReviewFix.P1_06_PinQuickSpacePanResetOnFocusLossSta", TestReviewP1_06_PinQuickSpacePanResetOnFocusLoss, requiresDesktop: true);
+        Run("ReviewFix.P1_07_StitchResyncAndDriverNoMatchPause", TestReviewP1_07_StitchResyncAndDriverNoMatchPause);
+        Run("ReviewFix.P1_08_DriverPauseResumeModes", TestReviewP1_08_DriverPauseResumeModes);
+        Run("ReviewFix.P1_09_ProgressSequenceAndWindowStaleGuard", TestReviewP1_09_ProgressSequenceAndWindowStaleGuard);
+        Run("ReviewFix.P1_10_LowTextureUnchangedAndBottomBehavior", TestReviewP1_10_LowTextureUnchangedAndBottomBehavior);
+        Run("ReviewFix.P1_11_ScrollbarScrubAndNoScrollbarPreservation", TestReviewP1_11_ScrollbarScrubAndNoScrollbarPreservation);
+        Run("ReviewFix.P1_12_OcrPremultipliedFlattenAndTransparentRecognition", TestReviewP1_12_OcrPremultipliedFlattenAndTransparentRecognition);
+        Run("ReviewFix.P1_13_ScrollCaptureGuardsAndPinHideRestoreSta", TestReviewP1_13_ScrollCaptureGuardsAndPinHideRestore, requiresDesktop: true);
+        Run("ReviewFix.P2_01_ImageExportAtomicSave", TestReviewP2_01_ImageExportAtomicSave);
+        Run("ReviewFix.P2_02_AnnotationNullCroppedParamName", TestReviewP2_02_AnnotationNullCroppedParamName);
+        Run("ReviewFix.P2_03_OverlayDoubleClickResizeHandleNotCompleteSta", TestReviewP2_03_OverlayDoubleClickResizeHandleNotComplete, requiresDesktop: true);
+        Run("ReviewFix.P2_04_PinRequestOcrExitsQuickAnnotateSta", TestReviewP2_04_PinRequestOcrExitsQuickAnnotate, requiresDesktop: true);
 
-        Console.WriteLine($"\n=== ZZsnap Test Summary: {_passed} passed, {_failed} failed ===");
+        Console.WriteLine($"\n=== ZZsnap Test Summary: {_passed} passed, {_skipped} skipped, {_failed} failed ===");
         return _failed == 0 ? 0 : 1;
     }
 
-    private static void Run(string name, Action test)
+    private static void Run(string name, Action test, bool requiresDesktop = false)
     {
+        if (_nameFilter is not null && !name.Contains(_nameFilter, StringComparison.OrdinalIgnoreCase)) return;
+        if (_unitOnly && requiresDesktop)
+        {
+            _skipped++;
+            Console.WriteLine($"[SKIP] {name}: requires desktop (excluded by --unit)");
+            return;
+        }
+        if (requiresDesktop && !HasInteractiveDesktop())
+        {
+            _skipped++;
+            Console.WriteLine($"[SKIP] {name}: no interactive desktop session available");
+            return;
+        }
         try
         {
             test();
             _passed++;
             Console.WriteLine($"[PASS] {name}");
+        }
+        catch (SkipTestException ex)
+        {
+            _skipped++;
+            Console.WriteLine($"[SKIP] {name}: {ex.Message}");
         }
         catch (Exception ex)
         {
@@ -633,9 +704,11 @@ internal static partial class Program
             }
         }
         // 小增量连续拖动：同一整数步进内保持稳定，跨过半阈值才 +1
-        double stable = TextFontSizePolicy.ScaleFontSizeFromDrag(100, 100, 0);
         for (double d = 0.0; d <= 0.4; d += 0.1)
-            Assert(TextFontSizePolicy.ScaleFontSizeFromDrag(100, 100, d) == 100, $"sub-half-pixel drag must stay 100 at delta={d}, got {stable}");
+        {
+            double actual = TextFontSizePolicy.ScaleFontSizeFromDrag(100, 100, d);
+            Assert(actual == 100, $"sub-half-pixel drag must stay 100 at delta={d}, got {actual}");
+        }
         Assert(TextFontSizePolicy.ScaleFontSizeFromDrag(100, 100, 0.6) == 101, "0.6% drag 100.6 -> 101");
         Assert(TextFontSizePolicy.ScaleFontSizeFromDrag(100, 100, 1.0) == 101, "1% drag 101");
         Assert(TextFontSizePolicy.ScaleFontSizeFromDrag(100, 100, 2.0) == 102, "2% drag 102");
@@ -987,7 +1060,8 @@ internal static partial class Program
         Assert(outsideBInsidePad < oa.Right, "fixture: A must extend beyond B+padding");
         var overlapList = new List<AnnotationItem> { overA, overB };
         Assert(ReferenceEquals(AnnotationRenderer.HitTestText(overlapList, new Point(ob.Right + 3.0, ob.Top + ob.Height / 2.0), 6.0), overB), "later text padded rect must take priority even outside its glyphs");
-        Assert(AnnotationRenderer.HitTestText(new List<AnnotationItem> { overA }, new Point(ob.Right + 3.0, ob.Top + ob.Height / 2.0), 6.0) is null || true, "placeholder");
+        Assert(ReferenceEquals(AnnotationRenderer.HitTestText(new List<AnnotationItem> { overA }, new Point(ob.Right + 3.0, ob.Top + ob.Height / 2.0), 6.0), overA),
+            "A alone should be hit at B+3 even with 6px padding (inside A's own bounds)");
         Assert(ReferenceEquals(AnnotationRenderer.HitTestText(new List<AnnotationItem> { overA }, new Point(ob.Right + 3.0, ob.Top + ob.Height / 2.0), 0.0), overA), "A alone should still contain the point");
 
         // ── RenderOnBaseBitmap：无标注像素恒等、文字、马赛克 ──

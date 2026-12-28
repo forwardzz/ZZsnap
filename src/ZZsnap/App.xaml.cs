@@ -40,6 +40,7 @@ public partial class App : WpfApplication
     private readonly List<PinWindow> _pinWindows = new();
     private readonly List<OcrResultWindow> _ocrWindows = new();
     private ScrollCaptureWindow? _activeScrollWindow;
+    private bool _isScrollStarting;
 
     private bool _isCapturing;
     private bool _isExiting;
@@ -239,7 +240,7 @@ public partial class App : WpfApplication
             Dispatcher.BeginInvoke(new Action(PinFromClipboard));
             return;
         }
-        if (_isCapturing || _isExiting || _settingsWindow is not null) return;
+        if (_isCapturing || _isExiting || _settingsWindow is not null || _activeScrollWindow is not null || _isScrollStarting) return;
         if (_exportService is null) return;
 
         try
@@ -350,7 +351,7 @@ public partial class App : WpfApplication
             return;
         }
         if (targetPin is null || targetPin.IsDisposed) return;
-        if (_isCapturing || _isExiting || _settingsWindow is not null) return;
+        if (_isCapturing || _isExiting || _settingsWindow is not null || _activeScrollWindow is not null || _isScrollStarting) return;
         if (_captureService is null || _windowDetector is null || _exportService is null) return;
 
         // 就地快标激活中：先提交最新标注并关闭浮条，确保随后读取的 BaseImage / Annotations 与画面一致且无孤儿浮条。
@@ -486,10 +487,10 @@ public partial class App : WpfApplication
         }
 
         if (_isCapturing || _isExiting) return;
-        if (_activeScrollWindow is not null)
+        if (_activeScrollWindow is not null || _isScrollStarting)
         {
             // 滚动长截图进行中：禁止叠加另一层截图遮罩，把滚动窗口带回前台。
-            try { _activeScrollWindow.Activate(); } catch { }
+            try { _activeScrollWindow?.Activate(); } catch { }
             return;
         }
         if (_settingsWindow is not null)
@@ -631,26 +632,68 @@ public partial class App : WpfApplication
             return;
         }
 
+        OcrResultWindow? window = null;
+        EventHandler? closedHandler = null;
         try
         {
             bool isDark = AppSettings.ResolveIsDarkTheme(_settings.ThemeMode);
-            var window = new OcrResultWindow(
+            window = new OcrResultWindow(
                 image,
                 _ocrService,
                 _exportService,
                 _settings.OcrLanguageTag,
                 isDark,
                 _settings.DefaultSaveDirectory);
-            window.Closed += (_, _) => _ocrWindows.Remove(window);
-            _ocrWindows.Add(window);
-            window.Show();
-            window.Activate();
+            OcrResultWindow created = window;
+            closedHandler = (_, _) => _ocrWindows.Remove(created);
+            created.Closed += closedHandler;
+            _ocrWindows.Add(created);
+            created.Show();
+            created.Activate();
         }
         catch (Exception ex)
         {
+            if (window is not null)
+            {
+                if (closedHandler is not null)
+                    window.Closed -= closedHandler;
+                _ocrWindows.Remove(window);
+                try { window.Close(); } catch { /* 窗口可能尚未创建句柄 */ }
+            }
             TryLog("打开文字识别窗口失败", ex);
             TryNotify("ZZsnap 文字识别失败", ex.Message, isError: true);
         }
+    }
+
+    /// <summary>滚动采集开始前隐藏所有可见贴图，记录以便结束后恢复；单个贴图失败不阻断采集。</summary>
+    internal static void HidePinsForScrollCapture(IEnumerable<PinWindow> pins, List<PinWindow> hiddenPins)
+    {
+        foreach (PinWindow pin in pins)
+        {
+            try
+            {
+                if (!pin.IsDisposed && pin.IsVisible)
+                {
+                    pin.Hide();
+                    hiddenPins.Add(pin);
+                }
+            }
+            catch
+            {
+                // 单个贴图隐藏失败不阻断滚动采集。
+            }
+        }
+    }
+
+    /// <summary>滚动采集结束/失败时恢复此前隐藏的贴图；退出中或已释放的贴图跳过，列表清空保证幂等。</summary>
+    internal static void RestorePinsAfterScrollCapture(List<PinWindow> hiddenPins, bool isExiting)
+    {
+        foreach (PinWindow pin in hiddenPins)
+        {
+            if (isExiting || pin.IsDisposed) continue;
+            try { pin.Show(); } catch { /* 贴图可能在滚动采集期间被关闭 */ }
+        }
+        hiddenPins.Clear();
     }
 
     private void BeginScrollCapture(PhysicalRect captureBounds)
@@ -661,9 +704,9 @@ public partial class App : WpfApplication
             return;
         }
         if (_isExiting || captureBounds.IsEmpty) return;
-        if (_activeScrollWindow is not null)
+        if (_activeScrollWindow is not null || _isScrollStarting)
         {
-            try { _activeScrollWindow.Activate(); } catch { }
+            try { _activeScrollWindow?.Activate(); } catch { }
             return;
         }
         if (_captureService is null)
@@ -674,8 +717,28 @@ public partial class App : WpfApplication
 
         ScrollCaptureWindow? window = null;
         ScrollCaptureDriver? driver = null;
+        var hiddenPins = new List<PinWindow>();
+        bool pinsRestored = false;
+        void RestoreHiddenPins()
+        {
+            if (pinsRestored) return;
+            pinsRestored = true;
+            RestorePinsAfterScrollCapture(hiddenPins, _isExiting);
+        }
         try
         {
+            _isScrollStarting = true;
+
+            // 滚动采集逐帧 BitBlt 区域截图：必须在构造 ScrollCaptureWindow（autoStart 会立即调用 driver.StartAuto）
+            // 之前隐藏全部可见贴图，避免置顶贴图被编入长图。
+            HidePinsForScrollCapture(_pinWindows.ToArray(), hiddenPins);
+            if (hiddenPins.Count > 0)
+            {
+                // 让布局与 DWM 合成一帧，确保 GDI BitBlt 不会抓到刚隐藏的贴图残影。
+                Dispatcher.Invoke(DispatcherPriority.Render, new Action(() => { }));
+                Thread.Sleep(70);
+            }
+
             var options = new ScrollCaptureOptions(
                 MaxHeight: _settings.ScrollCaptureMaxHeight,
                 StepDelayMs: _settings.ScrollCaptureStepDelayMs);
@@ -692,16 +755,20 @@ public partial class App : WpfApplication
             {
                 if (ReferenceEquals(_activeScrollWindow, activeWindow))
                     _activeScrollWindow = null;
+                RestoreHiddenPins();
             };
             _activeScrollWindow = window;
             window.Show();
             window.Activate();
+            _isScrollStarting = false;
         }
         catch (Exception ex)
         {
+            _isScrollStarting = false;
             if (window is not null && ReferenceEquals(_activeScrollWindow, window))
                 _activeScrollWindow = null;
             try { window?.Close(); } catch { }
+            RestoreHiddenPins();
             try { driver?.Dispose(); } catch { }
             TryLog("启动滚动长截图失败", ex);
             TryNotify("ZZsnap 滚动长截图失败", ex.Message, isError: true);
@@ -1012,16 +1079,17 @@ public partial class App : WpfApplication
             Dispatcher.BeginInvoke(new Action(OpenSettings));
             return;
         }
-        if (_settingsWindow is not null || _isExiting) return;
+        if (_settingsWindow is not null || _isExiting || _activeScrollWindow is not null || _isScrollStarting) return;
 
-        // 录制新热键期间必须暂时反注册旧热键：否则与旧热键相同的组合会被系统截走，录制框收不到按键。
-        try { _hotkeyService?.Unregister(); } catch (Exception ex) { TryLog("打开设置前反注册热键失败", ex); }
-        try { _pinHotkeyService?.Unregister(); } catch (Exception ex) { TryLog("打开设置前反注册贴图热键失败", ex); }
-
-        var window = new SettingsWindow(_settings, _ocrService?.GetAvailableLanguages());
-        _settingsWindow = window;
+        SettingsWindow? window = null;
         try
         {
+            // 录制新热键期间必须暂时反注册旧热键：否则与旧热键相同的组合会被系统截走，录制框收不到按键。
+            // 反注册与窗口构造同处 try 内，构造异常时由 catch 的 RestoreCurrentHotkey 兜底恢复热键。
+            try { _hotkeyService?.Unregister(); } catch (Exception ex) { TryLog("打开设置前反注册热键失败", ex); }
+            try { _pinHotkeyService?.Unregister(); } catch (Exception ex) { TryLog("打开设置前反注册贴图热键失败", ex); }
+            window = new SettingsWindow(_settings, _ocrService?.GetAvailableLanguages());
+            _settingsWindow = window;
             bool? accepted = window.ShowDialog();
             if (_isExiting) return; // 退出流程中：热键重注册/配置写入交由 OnExit 的 Cleanup 统一收尾。
             if (accepted == true && window.UpdatedSettings is AppSettings updated)
@@ -1045,6 +1113,10 @@ public partial class App : WpfApplication
         finally
         {
             _settingsWindow = null;
+            if (window is not null)
+            {
+                try { window.Close(); } catch { /* 窗口可能已被关闭或尚未显示 */ }
+            }
         }
     }
 

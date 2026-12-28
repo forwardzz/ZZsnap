@@ -758,6 +758,8 @@ public partial class PinWindow : Form
     internal void RequestOcr()
     {
         if (_closed || _onOcrRequested is null) return;
+        // 与二次编辑一致：先提交并退出就地快标，确保 OCR 源图不夹带未提交草稿。
+        if (_isQuickAnnotating) ExitQuickAnnotateMode(commitActiveDraft: true);
         _onOcrRequested(this);
     }
 
@@ -1049,6 +1051,7 @@ public partial class PinWindow : Form
         if (!_closed)
         {
             if (_isQuickAnnotating) ExitQuickAnnotateMode(commitActiveDraft: true);
+            ResetSpacePanningState();
             _closed = true;
             PauseVsync();
             StopHoverBarTimer();
@@ -1060,6 +1063,7 @@ public partial class PinWindow : Form
     {
         _closed = true;
         if (_isQuickAnnotating) ExitQuickAnnotateMode(commitActiveDraft: true);
+        ResetSpacePanningState();
         StopHoverBarTimer();
         DisposeRendererAndPacer();
         Closed?.Invoke(this, EventArgs.Empty);
@@ -1072,6 +1076,7 @@ public partial class PinWindow : Form
         {
             _closed = true;
             if (_isQuickAnnotating) ExitQuickAnnotateMode(commitActiveDraft: true);
+            ResetSpacePanningState();
             StopHoverBarTimer();
             DisposeHoverBarTimer();
             DisposeRendererAndPacer();
@@ -1219,6 +1224,36 @@ public partial class PinWindow : Form
 
     // ───────────────────────── 鼠标交互 ─────────────────────────
 
+    protected override void OnDeactivate(EventArgs e)
+    {
+        base.OnDeactivate(e);
+        ResetSpacePanningState();
+    }
+
+    protected override void OnLostFocus(EventArgs e)
+    {
+        base.OnLostFocus(e);
+        ResetSpacePanningState();
+    }
+
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        base.OnMouseCaptureChanged(e);
+        ResetSpacePanningState();
+    }
+
+    /// <summary>复位快标 Space 平移态并刷新光标：失焦 / 捕获变更 / 关闭 / 退出快标时调用，避免 KeyUp 丢失后卡死为平移模式。</summary>
+    private void ResetSpacePanningState()
+    {
+        bool wasPanning = _isSpacePanning;
+        _isSpacePanning = false;
+        if (!wasPanning || _closed || IsDisposed || !IsHandleCreated) return;
+        UpdateHoverCursor(_isQuickAnnotating ? -1 : _hoveredButtonIndex);
+    }
+
+    private static bool IsSpaceKeyCurrentlyDown()
+        => (GetAsyncKeyState((int)Keys.Space) & 0x8000) != 0;
+
     protected override void OnMouseDown(MouseEventArgs e)
     {
         if (_closed)
@@ -1240,24 +1275,33 @@ public partial class PinWindow : Form
                 _lastLeftDownTimestamp = 0;
                 if (_isSpacePanning)
                 {
-                    // 按住 Space + 左键：沿用原生窗口拖动（HT_CAPTION），松手后同步浮条停靠位置。
-                    try
+                    // Space 平移前二次校验真实物理按键（Control.ModifierKeys 不含 Space），
+                    // 防止失焦导致 KeyUp 丢失后残留的 _isSpacePanning 卡死画布落笔。
+                    if (!IsSpaceKeyCurrentlyDown())
                     {
-                        Activate();
-                        ReleaseCapture();
-                        _ = SendMessage(Handle, WmNcLButtonDown, HtCaption, IntPtr.Zero);
+                        ResetSpacePanningState();
                     }
-                    finally
+                    else
                     {
-                        if (!_closed && IsHandleCreated)
+                        // 按住 Space + 左键：沿用原生窗口拖动（HT_CAPTION），松手后同步浮条停靠位置。
+                        try
                         {
-                            SyncWindowFromActual();
-                            _anchor = default;
-                            RenderAndValidate(_windowWidth, _windowHeight);
-                            SyncQuickBarPosition();
+                            Activate();
+                            ReleaseCapture();
+                            _ = SendMessage(Handle, WmNcLButtonDown, HtCaption, IntPtr.Zero);
                         }
+                        finally
+                        {
+                            if (!_closed && IsHandleCreated)
+                            {
+                                SyncWindowFromActual();
+                                _anchor = default;
+                                RenderAndValidate(_windowWidth, _windowHeight);
+                                SyncQuickBarPosition();
+                            }
+                        }
+                        return;
                     }
-                    return;
                 }
                 if (!_isQuickDrawing)
                 {
@@ -1522,8 +1566,27 @@ public partial class PinWindow : Form
     private static int NormalizeHoverButtonIndex(int index)
         => index >= 0 && index < PinHoverToolbarLayout.ButtonCount ? index : -1;
 
+    private const float HoverBarHitAlphaThreshold = 0.5f;
+
+    private bool IsHoverBarVisibleForHitTest
+        => _hoverAlpha >= HoverBarHitAlphaThreshold && _targetHoverAlpha > HoverBarHitAlphaThreshold;
+
     private int HitTestHoverButton(int x, int y)
-        => PinHoverToolbarLayout.HitTest(_windowWidth, _windowHeight, x, y);
+        => IsHoverBarVisibleForHitTest
+            ? PinHoverToolbarLayout.HitTest(_windowWidth, _windowHeight, x, y)
+            : -1;
+
+    /// <summary>胶囊不可命中时清空按下态；淡出跌破可见阈值后同时清空悬停索引并恢复光标，避免松手误触发按钮。</summary>
+    private void ClearHoverHitStateIfHidden()
+    {
+        if (IsHoverBarVisibleForHitTest) return;
+        _pressedButtonIndex = -1;
+        if (_hoverAlpha < HoverBarHitAlphaThreshold && _targetHoverAlpha <= HoverBarHitAlphaThreshold)
+        {
+            _hoveredButtonIndex = -1;
+            if (!_isQuickAnnotating) UpdateHoverCursor(-1);
+        }
+    }
 
     private void UpdateHoverCursor(int hoveredButtonIndex)
     {
@@ -1600,6 +1663,7 @@ public partial class PinWindow : Form
         {
             _hoverAlpha = target;
             StopHoverBarTimer();
+            ClearHoverHitStateIfHidden();
             return;
         }
         float k = (float)(1.0 - Math.Exp(-HoverBarFadeRate * dt));
@@ -1610,6 +1674,7 @@ public partial class PinWindow : Form
         if (Math.Abs(next - current) > 1e-7f || reached)
         {
             _hoverAlpha = next;
+            ClearHoverHitStateIfHidden();
             if (!_closed && IsHandleCreated) RenderAndValidate(_windowWidth, _windowHeight);
         }
         if (reached) StopHoverBarTimer();
@@ -1848,8 +1913,7 @@ public partial class PinWindow : Form
     {
         if (e.KeyCode == Keys.Space)
         {
-            _isSpacePanning = false;
-            if (_isQuickAnnotating) UpdateHoverCursor(-1);
+            ResetSpacePanningState();
             e.Handled = true;
             e.SuppressKeyPress = true;
             return;
@@ -2154,7 +2218,7 @@ public partial class PinWindow : Form
             _quickMosaicContext = null;
             _quickDraftStart = default;
             _isQuickDrawing = false;
-            _isSpacePanning = false;
+            ResetSpacePanningState();
             _isMiddlePanning = false;
             _isQuickAnnotating = true;
 
@@ -2188,7 +2252,7 @@ public partial class PinWindow : Form
         {
             _isQuickAnnotating = false;
             _isQuickDrawing = false;
-            _isSpacePanning = false;
+            ResetSpacePanningState();
             _isMiddlePanning = false;
             _quickEngine = null;
             _quickMosaicContext = null;
@@ -2216,7 +2280,7 @@ public partial class PinWindow : Form
         if (!_isQuickAnnotating) return;
         _isQuickAnnotating = false;
         _isQuickDrawing = false;
-        _isSpacePanning = false;
+        ResetSpacePanningState();
         _isMiddlePanning = false;
 
         AnnotationEngine? engine = _quickEngine;
@@ -2254,7 +2318,7 @@ public partial class PinWindow : Form
             _quickEngine = null;
             _quickMosaicContext = null;
             _isQuickDrawing = false;
-            _isSpacePanning = false;
+            ResetSpacePanningState();
             _isMiddlePanning = false;
             if (shouldRender)
             {
@@ -2539,15 +2603,18 @@ public partial class PinWindow : Form
     {
         if (!_isQuickAnnotating || _quickEngine is null) return;
         AnnotationEngine engine = _quickEngine;
-        bool cancelledDraft = false;
         if (engine.ActiveDraft is not null)
         {
+            // 草稿存在时 Ctrl+Z 只取消当前草稿，直接返回，绝不连带 Undo 上一条已提交标注。
             _isQuickDrawing = false;
+            _quickDraftStart = default;
             engine.CancelDraft();
-            cancelledDraft = true;
+            SyncQuickAnnotationsFromEngine();
+            RefreshQuickView();
+            PushQuickBarState();
+            return;
         }
-        bool changed = engine.Undo();
-        if (!changed && !cancelledDraft)
+        if (!engine.Undo())
         {
             PushQuickBarState();
             return;
@@ -2561,16 +2628,19 @@ public partial class PinWindow : Form
     {
         if (!_isQuickAnnotating || _quickEngine is null) return;
         AnnotationEngine engine = _quickEngine;
-        bool cancelledDraft = false;
         if (engine.ActiveDraft is not null)
         {
+            // 草稿存在时 Ctrl+Y / Ctrl+Shift+Z 只取消当前草稿，直接返回，绝不连带 Redo 上一条已撤销标注。
             _isQuickDrawing = false;
+            _quickDraftStart = default;
             engine.CancelDraft();
-            cancelledDraft = true;
+            SyncQuickAnnotationsFromEngine();
+            RefreshQuickView();
+            PushQuickBarState();
+            return;
         }
         if (!engine.Redo())
         {
-            if (cancelledDraft) RefreshQuickView();
             PushQuickBarState();
             return;
         }
@@ -2805,6 +2875,9 @@ public partial class PinWindow : Form
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetCursorPos(out NativePoint lpPoint);
+
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int vKey);
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = true)]
     private static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);

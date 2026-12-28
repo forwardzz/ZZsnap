@@ -180,6 +180,7 @@ internal static partial class Program
     // =====================================================================
     private static void TestWindowsOcrRealScaleAndLeak()
     {
+        EnsureOcrLanguagePack("zh-Hans-CN");
         var svc = new WindowsOcrService();
         var languages = svc.GetAvailableLanguages();
         Assert(languages.Count > 0, "GetAvailableLanguages must return a non-empty list");
@@ -768,6 +769,8 @@ internal static partial class Program
 
     private static void TestOcrResultWindowSta()
     {
+        EnsureOcrLanguagePack("en-US");
+        using var clipboardScope = new ClipboardScope();
         BitmapSource source = P1RenderTextBitmap(1040, 380,
             ("ZZsnap OCR 2026", 64, 42, 46),
             ("离线文字识别测试", 62, 42, 170));
@@ -909,6 +912,8 @@ internal static partial class Program
 
     private static void TestScrollWindowAndPinOcrSta()
     {
+        EnsureOcrLanguagePack();
+        EnsureWdaSupported();
         ScrollCaptureWindow? primary = null;
         var extraWindows = new List<ScrollCaptureWindow>();
         PinWindow? pin = null;
@@ -1045,6 +1050,7 @@ internal static partial class Program
             PumpUntil(() => pin.IsHandleCreated && pin.IsVisible, 5000, "P1 PinWindow visible");
             PumpUntil(() => pin.RenderedFrameCount > 0, 5000, "P1 PinWindow first frame");
             Pump(250);
+            EnsureDirect2DOrSkip(pin.IsDirect2DActive, pin.IsGdiFallbackActive, "TestScrollWindowAndPinOcrSta");
             Assert(pin.IsDirect2DActive, $"P1 PinWindow should use Direct2D, backend='{pin.RendererBackend}' lastError='{pin.RendererLastError}'");
             PinWindow livePin = pin;
             Assert(livePin.ContextMenuStrip is not null, "PinWindow must build its context menu");

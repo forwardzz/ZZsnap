@@ -1,5 +1,6 @@
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Runtime.InteropServices;
 using ZZsnap.Models;
 using Color = System.Windows.Media.Color;
 using FillRule = System.Windows.Media.FillRule;
@@ -91,6 +92,8 @@ public static class PolygonSelectionPolicy
         keep[0] = true;
         keep[count - 1] = true;
         double epsilonSquared = epsilon * epsilon;
+        // 直接对 List 底层数组做 Span 遍历，消除热循环中的边界检查（deduped 在本轮不再增删）。
+        var points = CollectionsMarshal.AsSpan(deduped);
         var pending = new Stack<(int Start, int End)>();
         pending.Push((0, count - 1));
         while (pending.Count > 0)
@@ -99,17 +102,50 @@ public static class PolygonSelectionPolicy
             if (end - start < 2)
                 continue;
 
-            Point first = deduped[start];
-            Point last = deduped[end];
+            Point first = points[start];
+            Point last = points[end];
+            double dx = last.X - first.X;
+            double dy = last.Y - first.Y;
+            double lenSq = dx * dx + dy * dy;
+            bool degenerateSegment = !(lenSq > 1e-18) || !double.IsFinite(lenSq);
             double maxDistanceSquared = -1.0;
             int farthestIndex = -1;
+            int mid = start + ((end - start) >> 1);
             for (int i = start + 1; i < end; i++)
             {
-                double distanceSquared = DistanceToSegmentSquared(deduped[i], first, last);
+                double px = points[i].X - first.X;
+                double py = points[i].Y - first.Y;
+                double distanceSquared;
+                if (degenerateSegment)
+                {
+                    distanceSquared = px * px + py * py;
+                }
+                else
+                {
+                    double t = (px * dx + py * dy) / lenSq;
+                    if (t < 0.0)
+                        t = 0.0;
+                    else if (t > 1.0)
+                        t = 1.0;
+                    double offsetX = px - dx * t;
+                    double offsetY = py - dy * t;
+                    distanceSquared = offsetX * offsetX + offsetY * offsetY;
+                }
+
                 if (distanceSquared > maxDistanceSquared)
                 {
                     maxDistanceSquared = distanceSquared;
                     farthestIndex = i;
+                }
+                else if (farthestIndex >= 0)
+                {
+                    // 等距/对称点采用中点平局打破：优先靠近区间中点者，避免锯齿折线退化为 O(n²)。
+                    double tolerance = 1e-12 * Math.Max(1.0, maxDistanceSquared);
+                    if (Math.Abs(distanceSquared - maxDistanceSquared) <= tolerance &&
+                        Math.Abs(i - mid) < Math.Abs(farthestIndex - mid))
+                    {
+                        farthestIndex = i;
+                    }
                 }
             }
 
@@ -121,11 +157,61 @@ public static class PolygonSelectionPolicy
             pending.Push((farthestIndex, end));
         }
 
+        // 第三步：中点平局打破可能保留共线/近共线的边上冗余顶点（典型如 L 形拐角链的边上中点）。
+        // 按保留顺序对相邻保留点做栈式折叠：若中间保留点到前后保留点连线的距离 ≤ epsilon，则折叠掉它；
+        // 折叠后复核所有被丢弃点到相邻保留点连线的偏差仍 ≤ epsilon，若破坏 RDP 误差保证则回退到折叠前保留集。
+        var keptIndices = new List<int>(count);
+        for (int i = 0; i < count; i++)
+        {
+            if (keep[i])
+                keptIndices.Add(i);
+        }
+        if (keptIndices.Count > 3)
+        {
+            var collapsed = new List<int>(keptIndices.Count) { keptIndices[0] };
+            for (int k = 1; k < keptIndices.Count; k++)
+            {
+                int idx = keptIndices[k];
+                while (collapsed.Count >= 2)
+                {
+                    int previous = collapsed[collapsed.Count - 2];
+                    int middle = collapsed[collapsed.Count - 1];
+                    if (DistanceToSegmentSquared(points[middle], points[previous], points[idx]) > epsilonSquared)
+                        break;
+                    collapsed.RemoveAt(collapsed.Count - 1);
+                }
+                collapsed.Add(idx);
+            }
+            if (collapsed.Count < keptIndices.Count)
+            {
+                bool preservesTolerance = true;
+                for (int k = 0; k + 1 < collapsed.Count && preservesTolerance; k++)
+                {
+                    int a = collapsed[k];
+                    int b = collapsed[k + 1];
+                    for (int i = a + 1; i < b; i++)
+                    {
+                        if (DistanceToSegmentSquared(points[i], points[a], points[b]) > epsilonSquared + 1e-9)
+                        {
+                            preservesTolerance = false;
+                            break;
+                        }
+                    }
+                }
+                if (preservesTolerance)
+                {
+                    Array.Clear(keep, 0, keep.Length);
+                    for (int k = 0; k < collapsed.Count; k++)
+                        keep[collapsed[k]] = true;
+                }
+            }
+        }
+
         var simplified = new List<Point>(count);
         for (int i = 0; i < count; i++)
         {
             if (keep[i])
-                simplified.Add(deduped[i]);
+                simplified.Add(points[i]);
         }
         return simplified;
     }

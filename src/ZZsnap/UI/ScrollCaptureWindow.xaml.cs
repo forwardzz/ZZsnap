@@ -89,6 +89,9 @@ public partial class ScrollCaptureWindow : Window
     private volatile bool _isClosed;
     private int _cleanupStarted;
     private int _outputDelivered;
+    private long _lastAppliedProgressSequence;
+    private long _pendingFaultSequence;
+    private ScrollCaptureState _lastAppliedProgressState = ScrollCaptureState.Idle;
     private bool _isDarkTheme;
     private bool _placingCard;
     private bool _userMovedCard;
@@ -184,7 +187,7 @@ public partial class ScrollCaptureWindow : Window
         }
         else if (state == ScrollCaptureState.Paused)
         {
-            RunDriver(() => _driver.ResumeAuto());
+            RunDriver(() => _driver.Resume());
         }
         else if (state == ScrollCaptureState.ManualMonitoring)
         {
@@ -437,12 +440,16 @@ public partial class ScrollCaptureWindow : Window
         {
             return;
         }
+        if (progress.State == ScrollCaptureState.Faulted)
+        {
+            Interlocked.Exchange(ref _pendingFaultSequence, progress.Sequence);
+        }
         PostToUi(() => ApplyProgress(progress));
     }
 
     private void OnDriverCompleted(BitmapSource bitmap, ScrollCaptureProgress progress)
     {
-        if (bitmap is null)
+        if (bitmap is null || progress is null)
         {
             return;
         }
@@ -452,7 +459,8 @@ public partial class ScrollCaptureWindow : Window
     private void OnDriverFaulted(string message)
     {
         string text = message ?? string.Empty;
-        PostToUi(() => ApplyFaulted(text));
+        long sequence = Interlocked.Read(ref _pendingFaultSequence);
+        PostToUi(() => ApplyFaulted(text, sequence));
     }
 
     private void UnsubscribeDriver()
@@ -521,6 +529,24 @@ public partial class ScrollCaptureWindow : Window
         {
             return;
         }
+        long sequence = progress.Sequence;
+        if (sequence > 0 && sequence <= _lastAppliedProgressSequence)
+        {
+            return;
+        }
+        if (_captureFinished)
+        {
+            return;
+        }
+        if (_captureFaulted && progress.State != ScrollCaptureState.Faulted)
+        {
+            return;
+        }
+        if (sequence > 0)
+        {
+            _lastAppliedProgressSequence = sequence;
+            _lastAppliedProgressState = progress.State;
+        }
         _lastProgress = progress;
         UpdateMetrics(progress);
         UpdatePreview(progress.PreviewThumbnail);
@@ -573,6 +599,28 @@ public partial class ScrollCaptureWindow : Window
         {
             return;
         }
+        long sequence = progress.Sequence;
+        if (sequence > 0)
+        {
+            if (sequence < _lastAppliedProgressSequence)
+            {
+                return;
+            }
+            if (sequence == _lastAppliedProgressSequence &&
+                _lastAppliedProgressState != ScrollCaptureState.Completed)
+            {
+                return;
+            }
+        }
+        if (_captureFinished || _captureFaulted)
+        {
+            return;
+        }
+        if (sequence > 0)
+        {
+            _lastAppliedProgressSequence = sequence;
+            _lastAppliedProgressState = ScrollCaptureState.Completed;
+        }
         _finalImage = bitmap;
         _lastProgress = progress;
         _captureFaulted = false;
@@ -589,11 +637,29 @@ public partial class ScrollCaptureWindow : Window
         ShowResultActions();
     }
 
-    private void ApplyFaulted(string message)
+    private void ApplyFaulted(string message, long sequence)
     {
         if (_isClosed)
         {
             return;
+        }
+        if (_captureFinished)
+        {
+            return;
+        }
+        if (sequence > 0)
+        {
+            if (sequence < _lastAppliedProgressSequence)
+            {
+                return;
+            }
+            if (sequence == _lastAppliedProgressSequence &&
+                _lastAppliedProgressState != ScrollCaptureState.Faulted)
+            {
+                return;
+            }
+            _lastAppliedProgressSequence = sequence;
+            _lastAppliedProgressState = ScrollCaptureState.Faulted;
         }
         _captureFaulted = true;
         SetMode("采集失败", "DangerBrush");

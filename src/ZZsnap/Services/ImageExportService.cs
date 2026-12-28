@@ -383,8 +383,29 @@ public sealed class ImageExportService : IImageExportService
         };
         encoder.Frames.Add(BitmapFrame.Create(image));
 
-        using var stream = new FileStream(fullPath, FileMode.Create, FileAccess.Write, FileShare.None);
-        encoder.Save(stream);
+        // 同目录临时文件 + 原子替换：编码/写入失败时不截断已有目标文件，成功后再覆盖。
+        string tempPath = fullPath + ".tmp-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                encoder.Save(stream);
+                stream.Flush(flushToDisk: true);
+            }
+            File.Move(tempPath, fullPath, overwrite: true);
+        }
+        finally
+        {
+            try
+            {
+                if (File.Exists(tempPath))
+                    File.Delete(tempPath);
+            }
+            catch
+            {
+                // 临时文件清理失败不得覆盖原始编码异常。
+            }
+        }
     }
 
     private static byte[] EncodeToPng(BitmapSource image)

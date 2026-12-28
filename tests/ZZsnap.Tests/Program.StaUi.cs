@@ -72,7 +72,6 @@ internal static partial class Program
 
     [DllImport("user32.dll", SetLastError = true)] private static extern bool SetCursorPos(int X, int Y);
     [DllImport("user32.dll", SetLastError = true)] private static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
-    [DllImport("user32.dll", SetLastError = true)] private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
     [DllImport("user32.dll", SetLastError = true)] private static extern uint MapVirtualKey(uint uCode, uint uMapType);
     [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
@@ -108,27 +107,8 @@ internal static partial class Program
     private const uint WM_KEYUP = 0x0101;
     private const uint WM_CHAR = 0x0102;
     private static IntPtr _inputHwnd;
-    private static int _clientOriginX;
-    private static int _clientOriginY;
-    private static int _mouseX;
-    private static int _mouseY;
-    private static bool _mouseLeftDown;
 
     private static IntPtr MakeLParam(int x, int y) => (IntPtr)((y << 16) | (x & 0xFFFF));
-
-    private static void PostMouse(uint msg, int x, int y, bool leftDown)
-    {
-        _mouseX = x;
-        _mouseY = y;
-        _mouseLeftDown = leftDown;
-        // WPF 以系统光标位置计算 GetPosition，而不是仅看 lParam：先同步移动光标到同一物理坐标，保证注入确定可复现
-        if (!SetCursorPos(x + _clientOriginX, y + _clientOriginY))
-            throw new Exception($"SetCursorPos({x + _clientOriginX},{y + _clientOriginY}) failed: {Marshal.GetLastWin32Error()}");
-        Pump(8);
-        if (!PostMessage(_inputHwnd, msg, (IntPtr)(leftDown ? 1 : 0), MakeLParam(x, y)))
-            throw new Exception($"PostMessage(mouse 0x{msg:X}) failed: {Marshal.GetLastWin32Error()}");
-        Pump(22);
-    }
 
     private static IntPtr MakeKeyLParam(byte vk, bool up)
     {
@@ -173,31 +153,20 @@ internal static partial class Program
     {
         _inputHwnd = hwnd;
         Pump(20);
-        return;
-#pragma warning disable CS0162
-        for (int attempt = 0; attempt < 8; attempt++)
+        if (GetForegroundWindow() == hwnd) return;
+
+        // 只用标准激活 API（不注入全局 Alt 键，避免污染其他窗口的菜单栏状态）。
+        // 若系统前台锁拒绝激活，打印诊断后继续——合成消息测试不强制依赖系统前台焦点。
+        for (int attempt = 0; attempt < 6; attempt++)
         {
-            if (GetForegroundWindow() == hwnd)
-            {
-                Pump(30);
-                return;
-            }
             IntPtr fg = GetForegroundWindow();
-            uint fgPid;
-            uint fgThread = GetWindowThreadProcessId(fg, out fgPid);
+            uint fgThread = GetWindowThreadProcessId(fg, out _);
             uint cur = GetCurrentThreadId();
-            // 模拟一次 Alt 轻敲，让本进程获得前台激活权（后台进程直接 SetForegroundWindow 会被前台锁拒绝）
-            keybd_event(0x12, (byte)MapVirtualKey(0x12, 0), 0, UIntPtr.Zero);
-            Pump(20);
-            keybd_event(0x12, (byte)MapVirtualKey(0x12, 0), KEYEVENTF_KEYUP, UIntPtr.Zero);
-            Pump(25);
             bool attached = fgThread != 0 && fgThread != cur && AttachThreadInput(cur, fgThread, true);
             try
             {
                 ShowWindow(hwnd, 9);
                 BringWindowToTop(hwnd);
-                SwitchToThisWindow(hwnd, true);
-                SetWindowPos(hwnd, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
                 SetForegroundWindow(hwnd);
                 SetFocus(hwnd);
             }
@@ -205,15 +174,15 @@ internal static partial class Program
             {
                 if (attached) AttachThreadInput(cur, fgThread, false);
             }
-            Pump(100);
+            Pump(60);
             if (GetForegroundWindow() == hwnd) return;
         }
+
         IntPtr curFg = GetForegroundWindow();
-        uint curFgPid; uint curFgThread = GetWindowThreadProcessId(curFg, out curFgPid);
+        uint curFgThread = GetWindowThreadProcessId(curFg, out uint curFgPid);
         var title = new StringBuilder(256); GetWindowText(curFg, title, 256);
         var cls = new StringBuilder(256); GetClassName(curFg, cls, 256);
-        throw new Exception($"EnsureForeground failed: hwnd=0x{hwnd.ToInt64():X}, fg=0x{curFg.ToInt64():X} pid={curFgPid} tid={curFgThread} title='{title}' class='{cls}', selfPid={Environment.ProcessId}");
-#pragma warning restore CS0162
+        Console.WriteLine($"  [DIAG] EnsureForeground could not acquire foreground (hwnd=0x{hwnd.ToInt64():X}, fg=0x{curFg.ToInt64():X} pid={curFgPid} tid={curFgThread} title='{title}' class='{cls}', selfPid={Environment.ProcessId}); continuing with synthetic messages");
     }
 
     private static void KeyDown(byte vk, bool extended = false)
@@ -482,9 +451,6 @@ internal static partial class Program
         Pump(300);
         IntPtr hwnd = new System.Windows.Interop.WindowInteropHelper(overlay).Handle;
         _inputHwnd = hwnd;
-        _clientOriginX = 0;
-        _clientOriginY = 0;
-        _mouseLeftDown = false;
         Console.WriteLine($"  [DIAG] overlay hwnd=0x{hwnd.ToInt64():X} IsActive={overlay.IsActive} fgMatch={GetForegroundWindow() == hwnd} Focused={Keyboard.FocusedElement?.GetType().Name ?? "null"} RootGrid={overlay.RootGrid.ActualWidth:F1}x{overlay.RootGrid.ActualHeight:F1} IsPinEdit={GetField<object>(overlay, "_state")}");
     }
 
@@ -567,6 +533,7 @@ internal static partial class Program
 
     private static void TestOverlayFreeTextEditingSta()
     {
+        EnsureScreenAtLeast(1700, 1050, "TestOverlayFreeTextEditingSta selection 40,40..1640,990");
         var settings = new AppSettings();
         var export = new ImageExportService();
         CapturedDesktop desktop = CreateUiDesktop();
@@ -659,7 +626,12 @@ internal static partial class Program
             Pump(220);
             double originX1 = GetField<double>(overlayObj, "_textEditImgX");
             double originY1 = GetField<double>(overlayObj, "_textEditImgY");
-            Assert(GetField<bool>(overlayObj, "_isEditingText"), "dragging move handle must keep editing state");
+            if (!GetField<bool>(overlayObj, "_isEditingText"))
+            {
+                object focused = (object?)Keyboard.FocusedElement ?? "(null)";
+                string diag = $"_isEditingText={GetField<bool>(overlayObj, "_isEditingText")}, _editingExistingTextId={GetField<object>(overlayObj, "_editingExistingTextId") ?? "(null)"}, _closed={GetField<bool>(overlayObj, "_closed")}, _textEditDrag={GetField<object>(overlayObj, "_textEditDrag") ?? "(null)"}, Keyboard.FocusedElement={focused}, IsActive={overlay.IsActive}";
+                throw new Exception($"dragging move handle must keep editing state; {diag}");
+            }
             Assert(engine.Items.Count == 0, "dragging move handle must not commit text");
             Assert(Math.Abs((originX1 - originX0) - 100) <= 2.0 && Math.Abs((originY1 - originY0) - 60) <= 2.0, $"move drag should shift origin by ~(100,60), actual=({originX1 - originX0:F2},{originY1 - originY0:F2})");
             Assert(Math.Abs(Canvas.GetLeft(overlay.InlineTextBox) - originX1 * scaleX) < 1.0 && Math.Abs(Canvas.GetTop(overlay.InlineTextBox) - originY1 * scaleY) < 1.0, "InlineTextBox Canvas position should follow dragged origin");

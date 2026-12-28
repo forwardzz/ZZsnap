@@ -107,7 +107,7 @@ public static class AnnotationRenderer
             throw new ArgumentOutOfRangeException(nameof(selectionImageRect), "选区宽高必须大于 0。");
 
         BitmapSource cropped = captureService.CropImagePixels(desktop, selectionImageRect);
-        ArgumentNullException.ThrowIfNull(cropped, nameof(captureService));
+        ArgumentNullException.ThrowIfNull(cropped, nameof(cropped));
 
         if (annotations is null || annotations.Count == 0)
         {
@@ -124,16 +124,22 @@ public static class AnnotationRenderer
         {
             dc.DrawImage(cropped, new Rect(0, 0, width, height));
             dc.PushClip(new RectangleGeometry(new Rect(0, 0, width, height)));
-            RenderAnnotations(
-                dc,
-                annotations,
-                null,
-                desktop,
-                1.0,
-                1.0,
-                selectionImageRect.X,
-                selectionImageRect.Y);
-            dc.Pop();
+            try
+            {
+                RenderAnnotations(
+                    dc,
+                    annotations,
+                    null,
+                    desktop,
+                    1.0,
+                    1.0,
+                    selectionImageRect.X,
+                    selectionImageRect.Y);
+            }
+            finally
+            {
+                dc.Pop();
+            }
         }
 
         var target = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
@@ -163,7 +169,7 @@ public static class AnnotationRenderer
             throw new ArgumentOutOfRangeException(nameof(selectionImageRect), "选区宽高必须大于 0。");
 
         BitmapSource cropped = captureService.CropImagePixels(desktop, selectionImageRect);
-        ArgumentNullException.ThrowIfNull(cropped, nameof(captureService));
+        ArgumentNullException.ThrowIfNull(cropped, nameof(cropped));
 
         int width = selectionImageRect.Width;
         int height = selectionImageRect.Height;

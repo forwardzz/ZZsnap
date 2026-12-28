@@ -767,6 +767,7 @@ internal static partial class Program
 
     private static void TestPinWindowP0HoverBarAndThemeSta()
     {
+        using var clipboardScope = new ClipboardScope();
         string tempDir = Path.Combine(Path.GetTempPath(), "ZZsnap_PinP0_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempDir);
         var settings = new AppSettings { DefaultSaveDirectory = tempDir, DefaultSaveFormat = SaveImageFormat.Png };
@@ -788,6 +789,7 @@ internal static partial class Program
             Pump(350);
             IntPtr hwnd = pin.Handle;
             _inputHwnd = hwnd;
+            EnsureDirect2DOrSkip(pin.IsDirect2DActive, pin.IsGdiFallbackActive, "TestPinWindowP0HoverBarAndThemeSta");
             Assert(pin.IsDirect2DActive, $"PinWindow should use Direct2D, backend='{pin.RendererBackend}', lastError='{pin.RendererLastError}'");
             Assert(pin.Controls.Count == 0, $"PinWindow must have zero child controls, got {pin.Controls.Count}");
             Assert(Math.Abs(pin.HoverBarAlpha) < 1e-7f, $"initial HoverBarAlpha must be 0, got {pin.HoverBarAlpha}");
@@ -912,6 +914,7 @@ internal static partial class Program
             smallPin.Show();
             PumpUntil(() => smallPin.IsHandleCreated && smallPin.IsVisible && smallPin.RenderedFrameCount > 0, 5000, "small PinWindow visible");
             Pump(300);
+            EnsureDirect2DOrSkip(smallPin.IsDirect2DActive, smallPin.IsGdiFallbackActive, "TestPinWindowP0HoverBarAndThemeSta small pin");
             Assert(smallPin.IsDirect2DActive && smallPin.Controls.Count == 0, $"small pin should render Direct2D with no child controls: D2D={smallPin.IsDirect2DActive}, backend='{smallPin.RendererBackend}', controls={smallPin.Controls.Count}");
             Assert(!PinHoverToolbarLayout.TryCompute(SW, SH, out _), $"{SW}x{SH} must not lay out hover bar");
             Assert(PinHoverToolbarLayout.HitTest(SW, SH, SW / 2, SH - 8) == -1, "undersized HitTest must return -1");

@@ -27,6 +27,14 @@ public sealed class VerticalImageStitcher
     private const double MatchAcceptThreshold = 14.0;
     private const double MinOverlapTextureStdDev = 1.0;
     private const double DefaultDpi = 96.0;
+    private const int MinEdgeOverlap = 8;
+    private const int ScrollbarMinThumbRows = 12;
+    private const int ScrollbarMinStripWidth = 2;
+    private const double ScrollbarMinTrackRatio = 0.5;
+    private const int ScrollbarThumbColorTolerance = 12;
+    private const int ScrollbarThumbAlignmentTolerance = 4;
+    private const int ScrollbarIndependenceTolerancePx = 4;
+    private const int ScrollbarMinTrackThumbColorDistance = 16;
 
     private sealed class BodySegment
     {
@@ -34,10 +42,24 @@ public sealed class VerticalImageStitcher
         public int RowCount;
     }
 
+    private readonly record struct ScrollbarDetection(
+        int XStart,
+        int XEnd,
+        int TrackColor,
+        int ThumbColor,
+        int ThumbTop,
+        int ThumbBottom)
+    {
+        public int Width => XEnd - XStart;
+    }
+
     private readonly int _maxHeight;
     private readonly List<BodySegment> _bodySegments = new();
     private byte[]? _footerRows;
     private byte[]? _prevFramePixels;
+    private byte[]? _lastNoMatchFramePixels;
+    private ScrollbarDetection? _prevScrollbarDetection;
+    private ScrollbarDetection? _lastNoMatchScrollbarDetection;
     private int _width;
     private int _height;
     private int _rowStride;
@@ -81,6 +103,9 @@ public sealed class VerticalImageStitcher
         _bodySegments.Clear();
         _footerRows = null;
         _prevFramePixels = null;
+        _lastNoMatchFramePixels = null;
+        _prevScrollbarDetection = null;
+        _lastNoMatchScrollbarDetection = null;
         _width = 0;
         _height = 0;
         _rowStride = 0;
@@ -122,7 +147,14 @@ public sealed class VerticalImageStitcher
 
         ComputeUnchangedMetrics(prev, prevStride, cur, curStride, out double frameMad, out double changedRatio);
         if (frameMad < UnchangedMadThreshold && changedRatio < UnchangedChangedRatioThreshold)
-            return BuildResult(StitchFrameStatus.Unchanged, 0, frameMad);
+        {
+            double textureStdDev = ComputeActiveTextureStdDev(cur, curStride);
+            bool lowTexture = textureStdDev < MinOverlapTextureStdDev;
+            // 画面回到最后已提交帧：清除失效的 NoMatch 重同步锚点，避免后续误用陈旧帧。
+            _lastNoMatchFramePixels = null;
+            _lastNoMatchScrollbarDetection = null;
+            return BuildResult(StitchFrameStatus.Unchanged, 0, frameMad, lowTexture);
+        }
 
         DetectStickyBands(prev, prevStride, cur, curStride, out int candTop, out int candBottom, out bool stickyValid);
         int tentativeTop = _stickyTop;
@@ -147,14 +179,64 @@ public sealed class VerticalImageStitcher
         int minOverlap = Math.Max(24, Math.Min(80, activeHeight / 5));
         int maxDy = activeHeight - minOverlap;
         if (activeHeight < minOverlap + MinDy || maxDy < MinDy)
+        {
+            StoreNoMatchAnchor(cur, curStride);
+            _lastNoMatchScrollbarDetection = null;
             return BuildResult(StitchFrameStatus.NoMatch, 0, double.PositiveInfinity);
+        }
+
+        ScrollbarDetection? curScrollbar = DetectScrollbar(cur, curStride, activeTop, activeBottom);
 
         if (!FindBestMatch(
                 prev, prevStride, cur, curStride, activeTop, activeBottom, MinDy, maxDy,
                 out int bestDy, out double bestError))
         {
+            // 与最后成功提交帧失配：若已有上一帧 NoMatch 锚点，且当前帧与锚点连续重叠，
+            // 说明页面已滑过坏帧/大步跳帧，将锚点主体与当前帧增量衔接，避免永久失配。
+            byte[]? anchor = _lastNoMatchFramePixels;
+            if (anchor is not null &&
+                FindBestMatch(
+                    anchor, _rowStride, cur, curStride, activeTop, activeBottom, MinDy, maxDy,
+                    out int anchorDy, out double anchorError))
+            {
+                int anchorStartRow = activeTop;
+                int anchorNewRows = activeHeight;
+                int edgeMaxDy = activeHeight - MinEdgeOverlap;
+                if (edgeMaxDy >= MinDy &&
+                    FindBestMatch(
+                        prev, prevStride, anchor, _rowStride, activeTop, activeBottom,
+                        MinDy, edgeMaxDy, out int stepDy, out _))
+                {
+                    // 锚点与已提交帧仍有可验证重叠（含最小重叠不足的“大跨步”）：
+                    // 只补锚点相对 prev 新露出的行，避免把锚点整帧重复写入。
+                    anchorNewRows = stepDy;
+                    anchorStartRow = activeBottom - stepDy;
+                }
+
+                bool confirmedScrollbar = curScrollbar.HasValue &&
+                    _lastNoMatchScrollbarDetection.HasValue &&
+                    IsSameScrollbarCandidate(_lastNoMatchScrollbarDetection.Value, curScrollbar.Value) &&
+                    IsScrollbarIndependent(_lastNoMatchScrollbarDetection.Value, curScrollbar.Value, anchorDy);
+
+                StitchFrameResult resyncResult = CommitResync(
+                    prev, prevStride, anchor, activeTop, activeBottom, anchorStartRow, anchorNewRows,
+                    cur, curStride, anchorDy, tentativeTop, tentativeBottom, stickyValid,
+                    confirmedScrollbar ? curScrollbar : null, anchorNewRows + anchorDy, anchorError);
+                _prevScrollbarDetection = curScrollbar;
+                _lastNoMatchFramePixels = null;
+                _lastNoMatchScrollbarDetection = null;
+                return resyncResult;
+            }
+
+            StoreNoMatchAnchor(cur, curStride);
+            _lastNoMatchScrollbarDetection = curScrollbar;
             return BuildResult(StitchFrameStatus.NoMatch, 0, bestError);
         }
+
+        bool confirmed = curScrollbar.HasValue &&
+            _prevScrollbarDetection.HasValue &&
+            IsSameScrollbarCandidate(_prevScrollbarDetection.Value, curScrollbar.Value) &&
+            IsScrollbarIndependent(_prevScrollbarDetection.Value, curScrollbar.Value, bestDy);
 
         // 通过匹配后再提交状态：先按 tentativeBottom 调整主体尾部（含首帧吸底拆分、吸底收缩回收）。
         int oldFooterHeight = _footerHeight;
@@ -196,6 +278,11 @@ public sealed class VerticalImageStitcher
 
         _frameCount++;
         CopyFrameIntoCompact(cur, curStride, prev);
+        _prevScrollbarDetection = curScrollbar;
+        _lastNoMatchFramePixels = null;
+        _lastNoMatchScrollbarDetection = null;
+        if (confirmed)
+            ScrubBodyScrollbarRows(curScrollbar!.Value);
 
         bool truncated = take < bestDy;
         bool reachedMax = _bodyHeight + _footerHeight >= _maxHeight;
@@ -333,9 +420,12 @@ public sealed class VerticalImageStitcher
         _stickyTop = 0;
         _stickyBottom = 0;
         _stickyInitialized = false;
+        _prevScrollbarDetection = null;
+        _lastNoMatchScrollbarDetection = null;
 
         _prevFramePixels = new byte[checked(_rowStride * _height)];
         CopyFrameIntoCompact(frame.BgraPixels, frame.Stride, _prevFramePixels);
+        _prevScrollbarDetection = DetectScrollbar(frame.BgraPixels, frame.Stride, 0, _height);
 
         int storedRows = Math.Min(_height, _maxHeight);
         AppendRowsFrom(frame.BgraPixels, frame.Stride, 0, storedRows);
@@ -347,8 +437,77 @@ public sealed class VerticalImageStitcher
         return BuildResult(status, 0, 0.0);
     }
 
-    private StitchFrameResult BuildResult(StitchFrameStatus status, int deltaY, double matchError) =>
-        new(status, deltaY, matchError, _width, TotalHeight, _frameCount, _stickyTop, _stickyBottom);
+    private StitchFrameResult BuildResult(
+        StitchFrameStatus status, int deltaY, double matchError, bool isLowTexture = false) =>
+        new(status, deltaY, matchError, _width, TotalHeight, _frameCount, _stickyTop, _stickyBottom, isLowTexture);
+
+    private void StoreNoMatchAnchor(byte[] cur, int curStride)
+    {
+        byte[] anchor = _lastNoMatchFramePixels ??= new byte[checked(_rowStride * _height)];
+        CopyFrameIntoCompact(cur, curStride, anchor);
+    }
+
+    private StitchFrameResult CommitResync(
+        byte[] prev, int prevStride, byte[] anchor, int activeTop, int activeBottom,
+        int anchorStartRow, int anchorNewRows, byte[] cur, int curStride, int curDy,
+        int tentativeTop, int tentativeBottom, bool stickyValid, ScrollbarDetection? scrollbar,
+        int reportedDeltaY, double matchError)
+    {
+        int oldFooterHeight = _footerHeight;
+        if (tentativeBottom > oldFooterHeight)
+        {
+            TrimBodyTail(tentativeBottom - oldFooterHeight);
+        }
+        else if (oldFooterHeight > tentativeBottom)
+        {
+            int reclaimStartRow = _height - oldFooterHeight;
+            int reclaimRows = oldFooterHeight - tentativeBottom;
+            AppendRowsFrom(prev, prevStride, reclaimStartRow, reclaimRows);
+        }
+
+        int baseTotal = _bodyHeight + tentativeBottom;
+        int quota = Math.Max(0, _maxHeight - baseTotal);
+        int takeAnchor = Math.Max(0, Math.Min(anchorNewRows, quota));
+        if (takeAnchor > 0)
+            AppendRowsFrom(anchor, _rowStride, anchorStartRow, takeAnchor);
+        quota -= takeAnchor;
+
+        int takeCur = Math.Max(0, Math.Min(curDy, quota));
+        int curStartRow = activeBottom - curDy;
+        if (takeCur > 0)
+            AppendRowsFrom(cur, curStride, curStartRow, takeCur);
+
+        if (tentativeBottom > 0)
+        {
+            byte[] footer = new byte[checked(tentativeBottom * _rowStride)];
+            CopyRows(cur, curStride, _height - tentativeBottom, footer, 0, tentativeBottom);
+            _footerRows = footer;
+            _footerHeight = tentativeBottom;
+        }
+        else
+        {
+            _footerRows = null;
+            _footerHeight = 0;
+        }
+
+        _stickyTop = tentativeTop;
+        _stickyBottom = tentativeBottom;
+        if (stickyValid)
+            _stickyInitialized = true;
+
+        _frameCount++;
+        CopyFrameIntoCompact(cur, curStride, prev);
+        if (scrollbar.HasValue)
+            ScrubBodyScrollbarRows(scrollbar.Value);
+
+        bool truncated = takeAnchor < anchorNewRows || takeCur < curDy;
+        bool reachedMax = _bodyHeight + _footerHeight >= _maxHeight;
+        _isMaxHeightReached = reachedMax;
+        StitchFrameStatus status = truncated || reachedMax
+            ? StitchFrameStatus.MaxHeightReached
+            : StitchFrameStatus.Appended;
+        return BuildResult(status, reportedDeltaY, matchError);
+    }
 
     private static void ValidateFrame(CapturedFramePixels frame)
     {
@@ -401,6 +560,220 @@ public sealed class VerticalImageStitcher
         long pixelCount = (long)_compareWidth * _height;
         mad = diffSum / (double)(pixelCount * 3);
         changedRatio = changedPixels / (double)pixelCount;
+    }
+
+    private double ComputeActiveTextureStdDev(byte[] pixels, int stride)
+    {
+        int top = _stickyTop;
+        int bottom = _height - _stickyBottom;
+        if (bottom - top < 4)
+        {
+            top = 0;
+            bottom = _height;
+        }
+
+        int stepX = 2;
+        int cols = _compareWidth / stepX;
+        if (cols < 1)
+        {
+            stepX = 1;
+            cols = _compareWidth;
+        }
+        int stepY = bottom - top > 120 ? 2 : 1;
+        int startByte = _marginX * 4;
+        long lumaSum = 0;
+        long lumaSquareSum = 0;
+        long sampleCount = 0;
+        for (int y = top; y < bottom; y += stepY)
+        {
+            int index = y * stride + startByte;
+            for (int c = 0; c < cols; c++, index += stepX * 4)
+            {
+                int luma = (pixels[index + 2] * 77 + pixels[index + 1] * 150 + pixels[index] * 29) >> 8;
+                lumaSum += luma;
+                lumaSquareSum += (long)luma * luma;
+                sampleCount++;
+            }
+        }
+
+        if (sampleCount <= 0)
+            return 0;
+        double meanLuma = lumaSum / (double)sampleCount;
+        double variance = lumaSquareSum / (double)sampleCount - meanLuma * meanLuma;
+        return variance > 0 ? Math.Sqrt(variance) : 0;
+    }
+
+    // ── 右侧滚动条滑块检测与净化 ─────────────────────────────────────────────
+
+    private ScrollbarDetection? DetectScrollbar(byte[] pixels, int stride, int activeTop, int activeBottom)
+    {
+        if (_marginX < ScrollbarMinStripWidth || activeBottom - activeTop < ScrollbarMinThumbRows * 2)
+            return null;
+
+        int rows = activeBottom - activeTop;
+        int minTrackCount = (int)Math.Ceiling(rows * ScrollbarMinTrackRatio);
+        var candidates = new List<(int X, int TrackColor, int ThumbColor, int ThumbTop, int ThumbBottom)>();
+        int marginStart = _width - _marginX;
+
+        for (int x = marginStart; x < _width; x++)
+        {
+            var counts = new Dictionary<int, int>();
+            int trackColor = 0;
+            int trackCount = 0;
+            for (int y = activeTop; y < activeBottom; y++)
+            {
+                int index = y * stride + x * 4;
+                int color = pixels[index] | (pixels[index + 1] << 8) | (pixels[index + 2] << 16);
+                counts.TryGetValue(color, out int count);
+                count++;
+                counts[color] = count;
+                if (count > trackCount)
+                {
+                    trackCount = count;
+                    trackColor = color;
+                }
+            }
+
+            if (trackCount < minTrackCount)
+                continue;
+
+            int bestRunStart = -1;
+            int bestRunLength = 0;
+            int bestRunColor = 0;
+            int row = activeTop;
+            while (row < activeBottom)
+            {
+                int color = ReadPixelColor(pixels, row, x, stride);
+                if (color == trackColor)
+                {
+                    row++;
+                    continue;
+                }
+
+                int runStart = row;
+                int baseColor = color;
+                int end = row + 1;
+                while (end < activeBottom)
+                {
+                    int nextColor = ReadPixelColor(pixels, end, x, stride);
+                    if (nextColor == trackColor || ColorDistance(nextColor, baseColor) > ScrollbarThumbColorTolerance)
+                        break;
+                    end++;
+                }
+                int runLength = end - runStart;
+                if (runLength > bestRunLength)
+                {
+                    bestRunLength = runLength;
+                    bestRunStart = runStart;
+                    bestRunColor = baseColor;
+                }
+                row = end;
+            }
+
+            if (bestRunStart < 0 || bestRunLength < ScrollbarMinThumbRows)
+                continue;
+            if (ColorDistance(trackColor, bestRunColor) < ScrollbarMinTrackThumbColorDistance)
+                continue;
+
+            candidates.Add((x, trackColor, bestRunColor, bestRunStart, bestRunStart + bestRunLength));
+        }
+
+        if (candidates.Count < ScrollbarMinStripWidth)
+            return null;
+
+        ScrollbarDetection? best = null;
+        int groupStartIndex = 0;
+        while (groupStartIndex < candidates.Count)
+        {
+            var first = candidates[groupStartIndex];
+            int groupEndIndex = groupStartIndex;
+            int thumbTopMin = first.ThumbTop;
+            int thumbTopMax = first.ThumbTop;
+            int thumbBottomMin = first.ThumbBottom;
+            int thumbBottomMax = first.ThumbBottom;
+            while (groupEndIndex + 1 < candidates.Count)
+            {
+                var next = candidates[groupEndIndex + 1];
+                if (next.X != candidates[groupEndIndex].X + 1 ||
+                    next.TrackColor != first.TrackColor ||
+                    Math.Abs(next.ThumbTop - first.ThumbTop) > ScrollbarThumbAlignmentTolerance ||
+                    Math.Abs(next.ThumbBottom - first.ThumbBottom) > ScrollbarThumbAlignmentTolerance)
+                {
+                    break;
+                }
+                groupEndIndex++;
+                if (next.ThumbTop < thumbTopMin) thumbTopMin = next.ThumbTop;
+                if (next.ThumbTop > thumbTopMax) thumbTopMax = next.ThumbTop;
+                if (next.ThumbBottom < thumbBottomMin) thumbBottomMin = next.ThumbBottom;
+                if (next.ThumbBottom > thumbBottomMax) thumbBottomMax = next.ThumbBottom;
+            }
+
+            int groupWidth = groupEndIndex - groupStartIndex + 1;
+            if (groupWidth >= ScrollbarMinStripWidth)
+            {
+                var candidate = new ScrollbarDetection(
+                    first.X,
+                    candidates[groupEndIndex].X + 1,
+                    first.TrackColor,
+                    first.ThumbColor,
+                    thumbTopMin,
+                    thumbBottomMax);
+                if (best is null || candidate.Width > best.Value.Width)
+                    best = candidate;
+            }
+            groupStartIndex = groupEndIndex + 1;
+        }
+
+        return best;
+    }
+
+    private static int ReadPixelColor(byte[] pixels, int row, int x, int stride)
+    {
+        int index = row * stride + x * 4;
+        return pixels[index] | (pixels[index + 1] << 8) | (pixels[index + 2] << 16);
+    }
+
+    private static int ColorDistance(int a, int b)
+    {
+        int db = Math.Abs((a & 0xFF) - (b & 0xFF));
+        int dg = Math.Abs(((a >> 8) & 0xFF) - ((b >> 8) & 0xFF));
+        int dr = Math.Abs(((a >> 16) & 0xFF) - ((b >> 16) & 0xFF));
+        return db + dg + dr;
+    }
+
+    private static bool IsSameScrollbarCandidate(ScrollbarDetection a, ScrollbarDetection b) =>
+        a.XStart == b.XStart && a.XEnd == b.XEnd && a.TrackColor == b.TrackColor;
+
+    private static bool IsScrollbarIndependent(ScrollbarDetection prev, ScrollbarDetection cur, int contentDy)
+    {
+        int expectedThumbTop = prev.ThumbTop - contentDy;
+        return Math.Abs(cur.ThumbTop - expectedThumbTop) > ScrollbarIndependenceTolerancePx;
+    }
+
+    private void ScrubBodyScrollbarRows(ScrollbarDetection detection)
+    {
+        byte blue = (byte)(detection.TrackColor & 0xFF);
+        byte green = (byte)((detection.TrackColor >> 8) & 0xFF);
+        byte red = (byte)((detection.TrackColor >> 16) & 0xFF);
+        int xStart = detection.XStart;
+        int width = detection.Width;
+        int globalRow = 0;
+        foreach (BodySegment segment in _bodySegments)
+        {
+            int firstLocal = Math.Max(0, _stickyTop - globalRow);
+            for (int local = firstLocal; local < segment.RowCount; local++)
+            {
+                int offset = local * _rowStride + xStart * 4;
+                for (int k = 0; k < width; k++, offset += 4)
+                {
+                    segment.Buffer[offset] = blue;
+                    segment.Buffer[offset + 1] = green;
+                    segment.Buffer[offset + 2] = red;
+                    segment.Buffer[offset + 3] = 0xFF;
+                }
+            }
+            globalRow += segment.RowCount;
+        }
     }
 
     private void DetectStickyBands(

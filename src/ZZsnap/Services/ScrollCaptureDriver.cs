@@ -136,6 +136,11 @@ public sealed class ScrollCaptureDriver : IDisposable
     private const int ManualPollIntervalMs = 180;
     private const int WheelDeltaPerNotch = 120;
     private const int DisposeWaitTimeoutMs = 1500;
+    private const int ConsecutiveNoMatchPauseThreshold = 5;
+    private const int StartupUnchangedThresholdMultiplier = 3;
+    private const int MinStartupUnchangedThreshold = 10;
+    private const int LowTextureUnchangedThresholdMultiplier = 4;
+    private const int MinLowTextureUnchangedThreshold = 12;
 
     private const string AutoStartedText = "已捕获首帧，开始自动滚动";
     private const string ManualStartedText = "已进入手动监控，请滚动页面或按 PageDown";
@@ -143,6 +148,8 @@ public sealed class ScrollCaptureDriver : IDisposable
     private const string MouseLeftMessage = "检测到鼠标移出选区，已暂停，可手动滚动或点继续";
     private const string PausedText = "已暂停滚动采集，可手动滚动或点继续";
     private const string ResumedText = "继续自动滚动";
+    private const string ResumedManualText = "继续手动监控，请滚动页面或按 PageDown";
+    private const string NoMatchPausedText = "连续 5 帧未找到稳定重叠区域，已暂停滚动采集，请确认页面内容后继续";
     private const string CompletedText = "滚动截图已完成";
     private const string CancelledText = "已取消滚动截图";
     private const string UnchangedCompletedText = "滚动截图已完成：画面连续未变化，已触底";
@@ -163,8 +170,12 @@ public sealed class ScrollCaptureDriver : IDisposable
     private int _generation;
     private int _capturedFrameCount;
     private int _unchangedStreak;
+    private int _noMatchStreak;
+    private bool _hasAppendedContent;
+    private bool _pausedFromManual;
     private int _loopThreadId;
     private int _disposed;
+    private long _eventSequence;
 
     public ScrollCaptureDriver()
         : this(new ScreenCaptureService())
@@ -206,6 +217,7 @@ public sealed class ScrollCaptureDriver : IDisposable
             if (_state is not (ScrollCaptureState.AutoScrolling or ScrollCaptureState.ManualMonitoring) || _stitcher is null)
                 return;
 
+            _pausedFromManual = _state == ScrollCaptureState.ManualMonitoring;
             newGeneration = ++_generation;
             _state = ScrollCaptureState.Paused;
             CancellationTokenSource? cts = _cts;
@@ -216,37 +228,45 @@ public sealed class ScrollCaptureDriver : IDisposable
         PublishProgress(progress, newGeneration);
     }
 
-    /// <summary>从暂停状态继续自动滚动；若帧数/高度配额已耗尽则直接完成。</summary>
-    public void ResumeAuto()
+    /// <summary>
+    /// 从暂停状态继续采集：恢复暂停前的模式（手动监控暂停后继续仍为手动监控，绝不切回自动滚轮/光标注入；
+    /// 自动滚动暂停后继续为自动滚动）；若帧数/高度配额已耗尽则直接完成。
+    /// </summary>
+    public void Resume()
     {
         ScrollCaptureProgress progress;
         BitmapSource? completedBitmap = null;
         CancellationTokenSource? ctsToStart = null;
         int newGeneration;
+        bool resumeManual;
         lock (_gate)
         {
             ThrowIfDisposed();
             if (_state is ScrollCaptureState.AutoScrolling or ScrollCaptureState.ManualMonitoring)
                 return;
             if (_state != ScrollCaptureState.Paused || _stitcher is null || _options is null || _lastResult is null)
-                throw new InvalidOperationException("仅暂停状态可继续自动滚动。");
+                throw new InvalidOperationException("仅暂停状态可继续滚动采集。");
 
             newGeneration = ++_generation;
             _unchangedStreak = 0;
+            _noMatchStreak = 0;
+            resumeManual = _pausedFromManual;
             if (_capturedFrameCount >= _options.MaxFrames || _stitcher.IsMaxHeightReached)
             {
                 _state = ScrollCaptureState.Completed;
                 _cts = null;
+                _pausedFromManual = false;
                 completedBitmap = _stitcher.BuildFinalBitmap();
                 string text = _stitcher.IsMaxHeightReached ? MaxHeightCompletedText : MaxFramesCompletedText;
                 progress = BuildProgressLocked(ScrollCaptureState.Completed, text);
             }
             else
             {
-                _state = ScrollCaptureState.AutoScrolling;
+                _state = resumeManual ? ScrollCaptureState.ManualMonitoring : ScrollCaptureState.AutoScrolling;
                 ctsToStart = new CancellationTokenSource();
                 _cts = ctsToStart;
-                progress = BuildProgressLocked(ScrollCaptureState.AutoScrolling, ResumedText);
+                progress = BuildProgressLocked(
+                    _state, resumeManual ? ResumedManualText : ResumedText);
             }
         }
 
@@ -258,8 +278,11 @@ public sealed class ScrollCaptureDriver : IDisposable
 
         PublishProgress(progress, newGeneration);
         if (ctsToStart is not null)
-            LaunchLoop(newGeneration, ctsToStart, manualMode: false);
+            LaunchLoop(newGeneration, ctsToStart, manualMode: resumeManual);
     }
+
+    /// <summary>向后兼容别名：保留原方法名，语义与 <see cref="Resume"/> 一致，始终恢复暂停前模式。</summary>
+    public void ResumeAuto() => Resume();
 
     /// <summary>从自动滚动或暂停切换到手动监控；取消自动滚轮循环，改为每 180ms 静默抓帧拼接。</summary>
     public void SwitchToManual()
@@ -284,6 +307,8 @@ public sealed class ScrollCaptureDriver : IDisposable
             _cts = null;
             CancelCts(oldCts);
             _unchangedStreak = 0;
+            _noMatchStreak = 0;
+            _pausedFromManual = false;
 
             if (_capturedFrameCount >= _options.MaxFrames || _stitcher.IsMaxHeightReached)
             {
@@ -330,6 +355,7 @@ public sealed class ScrollCaptureDriver : IDisposable
 
             bitmap = _stitcher.BuildFinalBitmap();
             _state = ScrollCaptureState.Completed;
+            _pausedFromManual = false;
             newGeneration = ++_generation;
             cts = _cts;
             _cts = null;
@@ -355,6 +381,7 @@ public sealed class ScrollCaptureDriver : IDisposable
             }
 
             _state = ScrollCaptureState.Cancelled;
+            _pausedFromManual = false;
             newGeneration = ++_generation;
             cts = _cts;
             _cts = null;
@@ -375,7 +402,9 @@ public sealed class ScrollCaptureDriver : IDisposable
         BitmapSource? completedBitmap = null;
         CancellationTokenSource? ctsToCancel = null;
         bool completed = false;
+        bool paused = false;
         int generation;
+        int publishGeneration;
         lock (_gate)
         {
             ThrowIfDisposed();
@@ -387,21 +416,22 @@ public sealed class ScrollCaptureDriver : IDisposable
 
             CapturedFramePixels frame = _regionCapture.CaptureRegion(_bounds);
             result = _stitcher.AppendFrame(frame);
-            _lastResult = result;
-            _capturedFrameCount++;
-            _unchangedStreak = result.Status == StitchFrameStatus.Unchanged ? _unchangedStreak + 1 : 0;
+            AccountStitchResultLocked(result);
             generation = _generation;
+            publishGeneration = generation;
 
             ScrollCaptureState currentState = _state;
             bool reachedUnchanged = currentState == ScrollCaptureState.AutoScrolling &&
-                                    result.Status == StitchFrameStatus.Unchanged &&
-                                    _unchangedStreak >= _options.ConsecutiveUnchangedThreshold;
+                                    IsUnchangedBottomReachedLocked(result, _options);
+            bool reachedNoMatchPause = result.Status == StitchFrameStatus.NoMatch &&
+                                       _noMatchStreak >= ConsecutiveNoMatchPauseThreshold;
             bool reachedMaxHeight = result.Status == StitchFrameStatus.MaxHeightReached;
             bool reachedMaxFrames = _capturedFrameCount >= _options.MaxFrames;
             if (reachedUnchanged || reachedMaxHeight || reachedMaxFrames)
             {
                 completedBitmap = _stitcher.BuildFinalBitmap();
                 _state = ScrollCaptureState.Completed;
+                _pausedFromManual = false;
                 ctsToCancel = _cts;
                 _cts = null;
                 completed = true;
@@ -409,6 +439,19 @@ public sealed class ScrollCaptureDriver : IDisposable
                     ? UnchangedCompletedText
                     : reachedMaxHeight ? MaxHeightCompletedText : MaxFramesCompletedText;
                 progress = BuildProgressLocked(ScrollCaptureState.Completed, text);
+            }
+            else if (reachedNoMatchPause)
+            {
+                bool wasManual = currentState == ScrollCaptureState.ManualMonitoring ||
+                                 (currentState == ScrollCaptureState.Paused && _pausedFromManual);
+                _state = ScrollCaptureState.Paused;
+                _pausedFromManual = wasManual;
+                ctsToCancel = _cts;
+                _cts = null;
+                _noMatchStreak = 0;
+                publishGeneration = ++_generation;
+                paused = true;
+                progress = BuildProgressLocked(ScrollCaptureState.Paused, NoMatchPausedText);
             }
             else
             {
@@ -419,6 +462,8 @@ public sealed class ScrollCaptureDriver : IDisposable
         CancelCts(ctsToCancel);
         if (completed)
             PublishProgressAndCompleted(progress, completedBitmap!, generation);
+        else if (paused)
+            PublishProgress(progress, publishGeneration);
         else
             PublishProgress(progress, generation);
         return result;
@@ -487,6 +532,9 @@ public sealed class ScrollCaptureDriver : IDisposable
                 _bounds = captureBounds;
                 _capturedFrameCount = 1;
                 _unchangedStreak = 0;
+                _noMatchStreak = 0;
+                _hasAppendedContent = firstResult.Status == StitchFrameStatus.MaxHeightReached;
+                _pausedFromManual = false;
                 _lastResult = firstResult;
                 generation = ++_generation;
 
@@ -517,13 +565,18 @@ public sealed class ScrollCaptureDriver : IDisposable
                 _lastResult = null;
                 _capturedFrameCount = 0;
                 _unchangedStreak = 0;
+                _noMatchStreak = 0;
+                _hasAppendedContent = false;
+                _pausedFromManual = false;
                 _state = ScrollCaptureState.Faulted;
                 _cts = null;
                 generation = ++_generation;
                 string detail = string.IsNullOrWhiteSpace(ex.Message) ? ex.GetType().Name : ex.Message;
                 faultMessage = $"滚动截图失败：{detail}";
+                long faultSequence = ++_eventSequence;
                 progress = new ScrollCaptureProgress(
-                    ScrollCaptureState.Faulted, StitchFrameStatus.NoMatch, 0, 0, 0, 0, faultMessage, null);
+                    ScrollCaptureState.Faulted, StitchFrameStatus.NoMatch, 0, 0, 0, 0, faultMessage, null,
+                    faultSequence);
             }
         }
 
@@ -633,6 +686,8 @@ public sealed class ScrollCaptureDriver : IDisposable
             ScrollCaptureProgress progress;
             BitmapSource? completedBitmap = null;
             bool completed = false;
+            bool paused = false;
+            int pauseGeneration = 0;
             lock (_gate)
             {
                 if (!IsAutoLoopActiveLocked(generation, token) || _stitcher is null || _options is null)
@@ -640,24 +695,34 @@ public sealed class ScrollCaptureDriver : IDisposable
 
                 CapturedFramePixels frame = _regionCapture.CaptureRegion(_bounds);
                 StitchFrameResult result = _stitcher.AppendFrame(frame);
-                _lastResult = result;
-                _capturedFrameCount++;
-                _unchangedStreak = result.Status == StitchFrameStatus.Unchanged ? _unchangedStreak + 1 : 0;
+                AccountStitchResultLocked(result);
 
-                bool reachedUnchanged = result.Status == StitchFrameStatus.Unchanged &&
-                                        _unchangedStreak >= _options.ConsecutiveUnchangedThreshold;
+                bool reachedUnchanged = IsUnchangedBottomReachedLocked(result, _options);
+                bool reachedNoMatchPause = result.Status == StitchFrameStatus.NoMatch &&
+                                           _noMatchStreak >= ConsecutiveNoMatchPauseThreshold;
                 bool reachedMaxHeight = result.Status == StitchFrameStatus.MaxHeightReached;
                 bool reachedMaxFrames = _capturedFrameCount >= _options.MaxFrames;
                 if (reachedUnchanged || reachedMaxHeight || reachedMaxFrames)
                 {
                     completedBitmap = _stitcher.BuildFinalBitmap();
                     _state = ScrollCaptureState.Completed;
+                    _pausedFromManual = false;
                     _cts = null;
                     completed = true;
                     string text = reachedUnchanged
                         ? UnchangedCompletedText
                         : reachedMaxHeight ? MaxHeightCompletedText : MaxFramesCompletedText;
                     progress = BuildProgressLocked(ScrollCaptureState.Completed, text);
+                }
+                else if (reachedNoMatchPause)
+                {
+                    _state = ScrollCaptureState.Paused;
+                    _pausedFromManual = false;
+                    _cts = null;
+                    _noMatchStreak = 0;
+                    pauseGeneration = ++_generation;
+                    paused = true;
+                    progress = BuildProgressLocked(ScrollCaptureState.Paused, NoMatchPausedText);
                 }
                 else
                 {
@@ -668,6 +733,11 @@ public sealed class ScrollCaptureDriver : IDisposable
             if (completed)
             {
                 PublishProgressAndCompleted(progress, completedBitmap!, generation);
+                return;
+            }
+            if (paused)
+            {
+                PublishProgress(progress, pauseGeneration);
                 return;
             }
             PublishProgress(progress, generation);
@@ -684,6 +754,8 @@ public sealed class ScrollCaptureDriver : IDisposable
             ScrollCaptureProgress progress;
             BitmapSource? completedBitmap = null;
             bool completed = false;
+            bool paused = false;
+            int pauseGeneration = 0;
             lock (_gate)
             {
                 if (_generation != generation || token.IsCancellationRequested ||
@@ -694,21 +766,32 @@ public sealed class ScrollCaptureDriver : IDisposable
 
                 CapturedFramePixels frame = _regionCapture.CaptureRegion(_bounds);
                 StitchFrameResult result = _stitcher.AppendFrame(frame);
-                _lastResult = result;
-                _capturedFrameCount++;
-                _unchangedStreak = result.Status == StitchFrameStatus.Unchanged ? _unchangedStreak + 1 : 0;
+                AccountStitchResultLocked(result);
 
+                bool reachedNoMatchPause = result.Status == StitchFrameStatus.NoMatch &&
+                                           _noMatchStreak >= ConsecutiveNoMatchPauseThreshold;
                 bool reachedMaxHeight = result.Status == StitchFrameStatus.MaxHeightReached;
                 bool reachedMaxFrames = _capturedFrameCount >= _options.MaxFrames;
                 if (reachedMaxHeight || reachedMaxFrames)
                 {
                     completedBitmap = _stitcher.BuildFinalBitmap();
                     _state = ScrollCaptureState.Completed;
+                    _pausedFromManual = false;
                     _cts = null;
                     completed = true;
                     progress = BuildProgressLocked(
                         ScrollCaptureState.Completed,
                         reachedMaxHeight ? MaxHeightCompletedText : MaxFramesCompletedText);
+                }
+                else if (reachedNoMatchPause)
+                {
+                    _state = ScrollCaptureState.Paused;
+                    _pausedFromManual = true;
+                    _cts = null;
+                    _noMatchStreak = 0;
+                    pauseGeneration = ++_generation;
+                    paused = true;
+                    progress = BuildProgressLocked(ScrollCaptureState.Paused, NoMatchPausedText);
                 }
                 else
                 {
@@ -720,6 +803,11 @@ public sealed class ScrollCaptureDriver : IDisposable
             if (completed)
             {
                 PublishProgressAndCompleted(progress, completedBitmap!, generation);
+                return;
+            }
+            if (paused)
+            {
+                PublishProgress(progress, pauseGeneration);
                 return;
             }
             PublishProgress(progress, generation);
@@ -749,6 +837,7 @@ public sealed class ScrollCaptureDriver : IDisposable
                 return;
 
             _state = ScrollCaptureState.Paused;
+            _pausedFromManual = false;
             newGeneration = ++_generation;
             CancellationTokenSource? cts = _cts;
             _cts = null;
@@ -771,6 +860,7 @@ public sealed class ScrollCaptureDriver : IDisposable
                 return;
 
             _state = ScrollCaptureState.Faulted;
+            _pausedFromManual = false;
             newGeneration = ++_generation;
             CancellationTokenSource? cts = _cts;
             _cts = null;
@@ -784,8 +874,10 @@ public sealed class ScrollCaptureDriver : IDisposable
             }
             else
             {
+                long faultSequence = ++_eventSequence;
                 progress = new ScrollCaptureProgress(
-                    ScrollCaptureState.Faulted, StitchFrameStatus.NoMatch, 0, 0, 0, _unchangedStreak, message, null);
+                    ScrollCaptureState.Faulted, StitchFrameStatus.NoMatch, 0, 0, 0, _unchangedStreak, message, null,
+                    faultSequence);
             }
         }
         PublishFault(message, progress, newGeneration);
@@ -793,12 +885,48 @@ public sealed class ScrollCaptureDriver : IDisposable
 
     // ── 进度构造、事件广播与清理 ─────────────────────────────────────────────
 
+    private void AccountStitchResultLocked(StitchFrameResult result)
+    {
+        _lastResult = result;
+        _capturedFrameCount++;
+        if (result.Status is StitchFrameStatus.Appended or StitchFrameStatus.MaxHeightReached)
+            _hasAppendedContent = true;
+        _unchangedStreak = result.Status == StitchFrameStatus.Unchanged ? _unchangedStreak + 1 : 0;
+        _noMatchStreak = result.Status == StitchFrameStatus.NoMatch ? _noMatchStreak + 1 : 0;
+    }
+
+    private bool IsUnchangedBottomReachedLocked(StitchFrameResult result, ScrollCaptureOptions options)
+    {
+        if (result.Status != StitchFrameStatus.Unchanged)
+            return false;
+
+        int effectiveThreshold = options.ConsecutiveUnchangedThreshold;
+        if (!_hasAppendedContent)
+        {
+            effectiveThreshold = Math.Max(
+                effectiveThreshold,
+                Math.Max(
+                    options.ConsecutiveUnchangedThreshold * StartupUnchangedThresholdMultiplier,
+                    MinStartupUnchangedThreshold));
+        }
+        if (result.IsLowTexture)
+        {
+            effectiveThreshold = Math.Max(
+                effectiveThreshold,
+                Math.Max(
+                    options.ConsecutiveUnchangedThreshold * LowTextureUnchangedThresholdMultiplier,
+                    MinLowTextureUnchangedThreshold));
+        }
+        return _unchangedStreak >= effectiveThreshold;
+    }
+
     private ScrollCaptureProgress BuildProgressLocked(ScrollCaptureState state, string statusText)
     {
         StitchFrameResult last = _lastResult!;
         BitmapSource? thumbnail = null;
         if (_stitcher is not null && _stitcher.FrameCount > 0 && _stitcher.TotalHeight > 0)
             thumbnail = _stitcher.BuildPreviewThumbnail();
+        long sequence = ++_eventSequence;
 
         return new ScrollCaptureProgress(
             state,
@@ -808,14 +936,17 @@ public sealed class ScrollCaptureDriver : IDisposable
             last.FrameCount,
             _unchangedStreak,
             statusText,
-            thumbnail);
+            thumbnail,
+            sequence);
     }
 
     private static string DescribeFrameStatus(StitchFrameResult result) => result.Status switch
     {
         StitchFrameStatus.Initialized => "已捕获首帧",
         StitchFrameStatus.Appended => $"已拼接 +{result.DeltaY}px，总高度 {result.TotalHeight}px",
-        StitchFrameStatus.Unchanged => "画面未变化（可能已触底）",
+        StitchFrameStatus.Unchanged => result.IsLowTexture
+            ? "画面为空白或低纹理区域且未变化，继续滚动确认是否触底"
+            : "画面未变化（可能已触底）",
         StitchFrameStatus.NoMatch => "未找到稳定重叠区域，等待下一次滚动",
         StitchFrameStatus.MaxHeightReached => "已达到最大高度限制",
         _ => string.Empty
