@@ -74,6 +74,7 @@ public partial class OcrResultWindow : Window
         _defaultSaveDirectory = string.IsNullOrWhiteSpace(defaultSaveDirectory) ? null : defaultSaveDirectory.Trim();
 
         InitializeComponent();
+        AppIconProvider.TryApplyWindowIcon(this);
         ApplyTheme(isDarkTheme);
         ConfigurePreview();
         BuildLanguageOptions(initialLanguageTag);

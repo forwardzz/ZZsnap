@@ -1,5 +1,6 @@
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
+using ZZsnap.UI;
 using DrawingBitmap = System.Drawing.Bitmap;
 using DrawingColor = System.Drawing.Color;
 using DrawingGraphics = System.Drawing.Graphics;
@@ -21,7 +22,7 @@ using FormsToolTipIcon = System.Windows.Forms.ToolTipIcon;
 namespace ZZsnap.Services;
 
 /// <summary>
-/// 系统托盘常驻服务：纯代码绘制 32×32 ZZsnap 图标（零 .ico 文件依赖），左键单击/双击唤起截图，右键提供完整菜单。
+/// 系统托盘常驻服务：优先使用嵌入式 ZZsnap.ico 的 32×32 帧，加载失败时回退纯代码绘制的图标；左键单击/双击唤起截图，右键提供完整菜单。
 /// 所有公开成员应在 WPF/WinForms 共用的 UI 线程调用。
 /// </summary>
 public sealed class TrayService : IDisposable
@@ -67,7 +68,7 @@ public sealed class TrayService : IDisposable
         _onSettingsRequested = onSettingsRequested;
         _onExitRequested = onExitRequested;
 
-        _trayIcon = CreateTrayIcon();
+        _trayIcon = AppIconProvider.CreateTrayIcon(IconSize) ?? CreateTrayIcon();
         _contextMenu = new FormsContextMenuStrip { ShowImageMargin = false };
 
         _captureMenuItem = new FormsToolStripMenuItem("立即截图");

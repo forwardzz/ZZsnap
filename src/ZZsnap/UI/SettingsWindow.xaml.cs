@@ -50,6 +50,7 @@ public partial class SettingsWindow : Window
         _pinHotkeyModifiers = _original.PinHotkeyModifiers;
         _pinHotkeyVirtualKey = _original.PinHotkeyVirtualKey;
         InitializeComponent();
+        AppIconProvider.TryApplyWindowIcon(this);
         // 窗口内容区以外的固定高度（自绘标题栏、外边距与底部操作栏）共 136 DIP；
         // 按工作区高度扣除固定开销，1080p 100% 可一屏完整展示，更小/高缩放工作区自动出现滚动条且窗口不越界。
         ContentScrollViewer.MaxHeight = Math.Max(220, SystemParameters.WorkArea.Height - 136);

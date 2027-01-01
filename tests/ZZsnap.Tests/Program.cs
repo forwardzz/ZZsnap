@@ -119,6 +119,17 @@ internal static partial class Program
         Run("ReviewFix.P2_03_OverlayDoubleClickResizeHandleNotCompleteSta", TestReviewP2_03_OverlayDoubleClickResizeHandleNotComplete, requiresDesktop: true);
         Run("ReviewFix.P2_04_PinRequestOcrExitsQuickAnnotateSta", TestReviewP2_04_PinRequestOcrExitsQuickAnnotate, requiresDesktop: true);
 
+        Run("AppIconProvider.EmbeddedIcoTrayAndWindowIconSta", TestAppIconProviderEmbeddedIcoSta, requiresDesktop: true);
+        Run("UIElementSnapshotSession.AsyncHierarchyZOrderOcclusionAndCancel", TestUIElementSnapshotSessionP3);
+        Run("CaptureOverlayWindow.P3HoverHierarchyAnimationAndBottomCapsuleSta", TestCaptureOverlayP3HoverAnimationAndCapsuleSta, requiresDesktop: true);
+
+        // P4: 几何标注（矩形 / 椭圆 / 箭头）点击选中与二次编辑 + Icon-A 图标替换
+        Run("P4.ShapeHitTestBorderVsHollow", TestP4ShapeHitTestBorderVsHollow);
+        Run("P4.ShapeHandlesAndResizeGeometry", TestP4ShapeHandlesAndResizeGeometry);
+        Run("AppIconProvider.P4IconAAssetVerificationSta", TestP4IconAAssetVerification, requiresDesktop: true);
+        Run("CaptureOverlayWindow.P4ShapeEditingWorkflowSta", TestP4OverlayShapeEditingWorkflowSta, requiresDesktop: true);
+        Run("CaptureOverlayWindow.P4VisualScreenshotsSta", TestP4VisualScreenshotsSta, requiresDesktop: true);
+
         Console.WriteLine($"\n=== ZZsnap Test Summary: {_passed} passed, {_skipped} skipped, {_failed} failed ===");
         return _failed == 0 ? 0 : 1;
     }

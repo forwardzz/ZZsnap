@@ -10,11 +10,13 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>ZZsnap</AssemblyName>
     <RootNamespace>ZZsnap</RootNamespace>
+    <ApplicationIcon>Assets\ZZsnap.ico</ApplicationIcon>
     <Version>1.0.0</Version>
     <!-- WPF does not invoke WinForms ApplicationConfiguration.Initialize(); app.manifest PerMonitorV2 is authoritative. -->
     <NoWarn>$(NoWarn);WFO0003</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="ZZsnap.Tests" />
+    <EmbeddedResource Include="Assets\ZZsnap.ico" LogicalName="ZZsnap.Assets.ZZsnap.ico" />
   </ItemGroup>
 </Project>

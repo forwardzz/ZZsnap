@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -7,11 +8,13 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 using ZZsnap.Models;
+using ZZsnap.Native;
 using ZZsnap.Rendering;
 using ZZsnap.Services;
 
@@ -127,6 +130,9 @@ public partial class CaptureOverlayWindow : Window
     private static readonly WpfPen PolygonGuideDashPen = CreateShapeDashPen(CreateFrozenBrush(0xD0, 0xFF, 0xFF, 0xFF), 1.0, 4.0, 3.0);
     private static readonly WpfPen ShapeCloseDashPen = CreateShapeDashPen(AccentBrush, 1.6, 4.0, 3.0);
     private static readonly WpfPen ShapeShadowPen = CreateFrozenPen(CreateFrozenBrush(0x66, 0x00, 0x00, 0x00), 4.5);
+    private static readonly WpfPen ShapeSelectionDashPen = CreateShapeDashPen(AccentBrush, 1.2, 4.0, 3.0);
+    private static readonly WpfPen ShapeHoverDashPen = CreateShapeDashPen(CreateFrozenBrush(0xC8, 0x12, 0xB7, 0xF5), 1.25, 4.0, 3.0);
+    private static readonly WpfPen ShapeHandlePen = CreateFrozenPen(AccentBrush, 1.6);
 
     private const string IconRectangle = "M 3.5,4.5 H 16.5 A 1,1 0 0 1 17.5,5.5 V 14.5 A 1,1 0 0 1 16.5,15.5 H 3.5 A 1,1 0 0 1 2.5,14.5 V 5.5 A 1,1 0 0 1 3.5,4.5 Z";
     private const string IconEllipse = "M 2.5,10 A 7.5,5.8 0 1 1 17.5,10 A 7.5,5.8 0 1 1 2.5,10 Z";
@@ -161,7 +167,9 @@ public partial class CaptureOverlayWindow : Window
         Move,
         DrawDraft,
         PolygonVertexDrag,
-        FreeformSelect
+        FreeformSelect,
+        ShapeResize,
+        ShapeMove
     }
 
     private enum TextEditDragMode
@@ -252,6 +260,27 @@ public partial class CaptureOverlayWindow : Window
     private int _lastSnapVx;
     private int _lastSnapVy;
 
+    // 精细子元素快照与悬停层级链
+    private const double HoverAnimTauSeconds = 0.032;
+    private const double HoverAnimEpsilonDip = 0.5;
+    private UIElementSnapshotSession? _uiElementSession;
+    private int _uiElementsRefreshQueued;
+    private IReadOnlyList<SnapElementCandidate> _hoverHierarchy = Array.Empty<SnapElementCandidate>();
+    private int _hoverHierarchyIndex;
+    private bool _hasManualSnapLevel;
+    private int _manualSnapAnchorVx;
+    private int _manualSnapAnchorVy;
+    private WpfRect _animatedHoverDipRect;
+    private bool _hasAnimatedHoverRect;
+    private bool _hoverAnimRunning;
+    private long _hoverAnimLastTimestamp;
+
+    // 形状切换栏滑动高亮指示器
+    private bool _shapeIndicatorReady;
+    private bool _shapeIndicatorTargetValid;
+    private double _shapeIndicatorTargetX;
+    private double _shapeIndicatorTargetWidth;
+
     // 指针状态（Canvas DIP 与截图像素）
     private WpfPoint _cursorDip;
     private WpfPoint _downDip;
@@ -263,6 +292,15 @@ public partial class CaptureOverlayWindow : Window
     private bool _pointerOverChrome;
     private int _hoveredAnchor = -1;
     private int _activeAnchor = -1;
+
+    // 几何标注（矩形 / 椭圆 / 箭头）选中与二次编辑
+    private Guid? _selectedShapeId;
+    private Guid? _hoveredShapeId;
+    private int _hoveredShapeHandle = -1;
+    private int _activeShapeHandle = -1;
+    private ShapeAnnotation? _shapeDragOriginal;
+    private ShapeAnnotation? _shapeDragPreview;
+    private WpfPoint _shapeDragStartImagePoint;
 
     // 叠加卡片命中区域（Canvas DIP）
     private WpfRect _toolbarRect = WpfRect.Empty;
@@ -307,6 +345,7 @@ public partial class CaptureOverlayWindow : Window
     private int _textEditDragStartSelectionLength;
 
     // 贴图无损二次编辑（null 表示普通截图流程）
+    private readonly bool _createdForPinEdit;
     private PhysicalRect? _pinEditBounds;
     private BitmapSource? _pinCleanBaseImage;
 
@@ -339,6 +378,12 @@ public partial class CaptureOverlayWindow : Window
     internal SelectionShapeMode CurrentShapeMode => _shapeMode;
     internal IReadOnlyList<WpfPoint>? ActivePolygonImagePoints => _activePolygonPoints;
     internal bool IsShapeModeCapsuleVisible => ShapeModeCapsule.Visibility == Visibility.Visible;
+    internal IReadOnlyList<SnapElementCandidate> CurrentHoverHierarchy => _hoverHierarchy;
+    internal int CurrentHoverHierarchyIndex => _hoverHierarchyIndex;
+    internal PhysicalRect CurrentHoverImageRect => _hoverImageRect;
+    internal WpfRect AnimatedHoverDipRect => _animatedHoverDipRect;
+    internal bool IsHoverAnimationRunning => _hoverAnimRunning;
+    internal WpfRect ShapeCapsuleBoundsDip => _shapeCapsuleRect;
 
     private WpfPoint ResolveEventPosition(WpfMouseEventArgs e) =>
         TestMousePositionResolver is not null ? TestMousePositionResolver(e) : e.GetPosition(RootGrid);
@@ -353,7 +398,20 @@ public partial class CaptureOverlayWindow : Window
         IWindowDetectorService windowDetector,
         IImageExportService exportService,
         AppSettings settings)
+        : this(desktop, windowCandidates, captureService, windowDetector, exportService, settings, isPinEditMode: false)
     {
+    }
+
+    private CaptureOverlayWindow(
+        CapturedDesktop desktop,
+        IReadOnlyList<WindowCandidate> windowCandidates,
+        IScreenCaptureService captureService,
+        IWindowDetectorService windowDetector,
+        IImageExportService exportService,
+        AppSettings settings,
+        bool isPinEditMode)
+    {
+        _createdForPinEdit = isPinEditMode;
         _desktop = desktop ?? throw new ArgumentNullException(nameof(desktop));
         _windowCandidates = windowCandidates ?? Array.Empty<WindowCandidate>();
         _captureService = captureService ?? throw new ArgumentNullException(nameof(captureService));
@@ -412,6 +470,7 @@ public partial class CaptureOverlayWindow : Window
         ContentRendered += OnWindowContentRendered;
 
         _layersReady = true;
+        InitializeUIElementSession();
     }
 
     // =====================================================================
@@ -433,6 +492,10 @@ public partial class CaptureOverlayWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         _closed = true;
+        ResetHoverAnimation();
+        DetachUIElementSession();
+        ShapeModeCapsule.LayoutUpdated -= OnShapeModeCapsuleLayoutUpdated;
+        StopShapeIndicatorAnimations();
         _flashTimer.Stop();
         _engine.Changed -= OnEngineChanged;
         InlineTextBox.TextChanged -= OnInlineTextBoxTextChanged;
@@ -459,6 +522,7 @@ public partial class CaptureOverlayWindow : Window
                     return;
                 ApplyPhysicalBounds();
                 RefreshScale();
+                ResetHoverAnimation();
                 if (_pointerInside && TryReadMouseDip(out WpfPoint mouseDip))
                 {
                     _cursorDip = mouseDip;
@@ -562,6 +626,7 @@ public partial class CaptureOverlayWindow : Window
         _contentRenderedHandled = true;
         ApplyPhysicalBounds();
         RefreshScale();
+        ResetHoverAnimation();
         if (_state == OverlayState.Hovering)
             UpdateHoverPreviewAt(_cursorDip, force: true);
         RefreshEverything();
@@ -570,6 +635,9 @@ public partial class CaptureOverlayWindow : Window
     private void OnRootGridSizeChanged(object sender, SizeChangedEventArgs e)
     {
         RefreshScale();
+        ResetHoverAnimation();
+        if (_state == OverlayState.Hovering && _hasHoverPreview)
+            UpdateHoverAnimationTarget();
         if (!_layersReady)
             return;
         RefreshEverything();
@@ -610,7 +678,25 @@ public partial class CaptureOverlayWindow : Window
     {
         if (!_layersReady)
             return;
+        if (_selectedShapeId.HasValue && FindShape(_selectedShapeId.Value) is null)
+        {
+            // 选中图形被撤销 / 删除后自动清空选中态，避免残留失效手柄。
+            _selectedShapeId = null;
+            _hoveredShapeId = null;
+            _hoveredShapeHandle = -1;
+            _activeShapeHandle = -1;
+            _shapeDragOriginal = null;
+            _shapeDragPreview = null;
+            if (_gesture == GestureMode.ShapeResize || _gesture == GestureMode.ShapeMove)
+            {
+                _gesture = GestureMode.None;
+                ReleasePointerCaptureSafe();
+            }
+            if (_state == OverlayState.Selected && _activeTool == AnnotationToolKind.None)
+                RebuildOptions();
+        }
         _annotationLayer.InvalidateVisual();
+        _chromeLayer.InvalidateVisual();
         UpdateToolbarStates();
     }
 
@@ -939,7 +1025,8 @@ public partial class CaptureOverlayWindow : Window
         MosaicBlurSlider.Visibility = Visibility.Collapsed;
         MosaicBlurValueText.Visibility = Visibility.Collapsed;
 
-        if (_activeTool == AnnotationToolKind.None)
+        bool showStyleForSelectedShape = _selectedShapeId.HasValue && _state == OverlayState.Selected;
+        if (_activeTool == AnnotationToolKind.None && !showStyleForSelectedShape)
         {
             OptionsCard.Visibility = Visibility.Collapsed;
             _optionsRect = WpfRect.Empty;
@@ -995,6 +1082,8 @@ public partial class CaptureOverlayWindow : Window
                 {
                     _sizeIndex = index;
                     UpdateOptionSelection();
+                    if (_selectedShapeId.HasValue)
+                        ApplyStyleToSelectedShape(null, CurrentStrokeThickness);
                 };
                 _sizeButtons.Add(button);
                 OptionsPanel.Children.Add(button);
@@ -1048,19 +1137,21 @@ public partial class CaptureOverlayWindow : Window
                 ToolTip = CreateDarkToolTip(tip)
             };
             System.Windows.Automation.AutomationProperties.SetName(button, tip);
-            button.Click += (_, _) =>
-            {
-                _colorIndex = index;
-                _textColorOverride = null;
-                if (_activeTool == AnnotationToolKind.Text && _fontSizePopupOpen)
-                    SetFontSizePopupOpen(false);
-                UpdateOptionSelection();
-                if (_isEditingText)
+                button.Click += (_, _) =>
                 {
-                    UpdateInlineTextBoxLayout();
-                    RestoreInlineTextFocusPreservingSelection();
-                }
-            };
+                    _colorIndex = index;
+                    _textColorOverride = null;
+                    if (_activeTool == AnnotationToolKind.Text && _fontSizePopupOpen)
+                        SetFontSizePopupOpen(false);
+                    UpdateOptionSelection();
+                    if (_selectedShapeId.HasValue)
+                        ApplyStyleToSelectedShape(CurrentColor, null);
+                    if (_isEditingText)
+                    {
+                        UpdateInlineTextBoxLayout();
+                        RestoreInlineTextFocusPreservingSelection();
+                    }
+                };
             _colorButtons.Add(button);
             palette.Children.Add(button);
         }
@@ -1509,6 +1600,20 @@ public partial class CaptureOverlayWindow : Window
             };
             return;
         }
+        if (_gesture == GestureMode.ShapeResize && _activeShapeHandle >= 0)
+        {
+            ShapeAnnotation? resizingArrow = _shapeDragPreview ?? FindSelectedShape();
+            if (resizingArrow is not null)
+            {
+                RootGrid.Cursor = CursorForShapeHandle(resizingArrow, _activeShapeHandle);
+                return;
+            }
+        }
+        if (_gesture == GestureMode.ShapeMove)
+        {
+            RootGrid.Cursor = WpfCursors.SizeAll;
+            return;
+        }
         switch (_state)
         {
             case OverlayState.Hovering:
@@ -1529,36 +1634,261 @@ public partial class CaptureOverlayWindow : Window
                 {
                     int anchor = HitTestAnchor(_cursorDip);
                     if (anchor >= 0)
+                    {
                         RootGrid.Cursor = CursorForAnchor(anchor);
+                    }
                     else
-                        RootGrid.Cursor = IsInsideSelectionDip(_cursorDip) ? WpfCursors.SizeAll : WpfCursors.Arrow;
+                    {
+                        ShapeAnnotation? selected = FindSelectedShape();
+                        int shapeHandle = -1;
+                        if (selected is not null && _scaleX > 0 && _scaleY > 0)
+                        {
+                            var imgPt = new WpfPoint(_cursorDip.X / _scaleX, _cursorDip.Y / _scaleY);
+                            double radiusPx = 9.0 / Math.Min(_scaleX, _scaleY);
+                            shapeHandle = AnnotationRenderer.HitTestShapeHandle(selected, imgPt, radiusPx);
+                        }
+                        if (shapeHandle >= 0 && selected is not null)
+                            RootGrid.Cursor = CursorForShapeHandle(selected, shapeHandle);
+                        else if (IsInsideSelectionDip(_cursorDip) && HitTestShapeAtDip(_cursorDip) is not null)
+                            RootGrid.Cursor = WpfCursors.SizeAll;
+                        else
+                            RootGrid.Cursor = IsInsideSelectionDip(_cursorDip) ? WpfCursors.SizeAll : WpfCursors.Arrow;
+                    }
                 }
                 break;
             case OverlayState.Drawing:
                 if (_activeTool == AnnotationToolKind.Text)
                     RootGrid.Cursor = IsInsideSelectionDip(_cursorDip) ? WpfCursors.IBeam : WpfCursors.Arrow;
                 else
-                    RootGrid.Cursor = WpfCursors.Cross;
+                {
+                    ShapeAnnotation? selected = FindSelectedShape();
+                    int shapeHandle = -1;
+                    if (selected is not null && _scaleX > 0 && _scaleY > 0)
+                    {
+                        var imgPt = new WpfPoint(_cursorDip.X / _scaleX, _cursorDip.Y / _scaleY);
+                        double radiusPx = 9.0 / Math.Min(_scaleX, _scaleY);
+                        shapeHandle = AnnotationRenderer.HitTestShapeHandle(selected, imgPt, radiusPx);
+                    }
+                    if (shapeHandle >= 0 && selected is not null)
+                        RootGrid.Cursor = CursorForShapeHandle(selected, shapeHandle);
+                    else if ((IsShapeEditingTool(_activeTool) || (_selectedShapeId.HasValue && IsFreehandTool(_activeTool))) &&
+                             IsInsideActiveSelectionDip(_cursorDip) && HitTestShapeAtDip(_cursorDip) is not null)
+                        RootGrid.Cursor = WpfCursors.SizeAll;
+                    else
+                        RootGrid.Cursor = WpfCursors.Cross;
+                }
                 break;
         }
     }
 
-    private void UpdateHoverPreviewAt(WpfPoint dip, bool force = false)
+    private void InitializeUIElementSession()
     {
+        if (_createdForPinEdit || IsPinEditMode || _closed)
+            return;
+        PhysicalRect bounds = _desktop.VirtualBounds;
+        int initVx = bounds.X + bounds.Width / 2;
+        int initVy = bounds.Y + bounds.Height / 2;
+        try
+        {
+            if (NativeMethods.GetCursorPos(out NativeMethods.POINT cursor))
+            {
+                initVx = cursor.X;
+                initVy = cursor.Y;
+            }
+        }
+        catch (Exception)
+        {
+            // 读取物理光标失败时退回虚拟桌面中心。
+        }
+        try
+        {
+            var session = new UIElementSnapshotSession(
+                _windowCandidates,
+                _desktop,
+                Environment.ProcessId,
+                initVx,
+                initVy,
+                startBackgroundScan: _windowCandidates.Count > 0);
+            _uiElementSession = session;
+            session.ElementsUpdated += OnUIElementsUpdated;
+        }
+        catch (Exception)
+        {
+            _uiElementSession = null;
+        }
+    }
+
+    private void DetachUIElementSession()
+    {
+        UIElementSnapshotSession? session = _uiElementSession;
+        _uiElementSession = null;
+        if (session is not null)
+        {
+            session.ElementsUpdated -= OnUIElementsUpdated;
+            try
+            {
+                session.Dispose();
+            }
+            catch (Exception)
+            {
+                // Dispose 失败不应影响窗口关闭或测试注入。
+            }
+        }
+        System.Threading.Interlocked.Exchange(ref _uiElementsRefreshQueued, 0);
+        _hoverHierarchy = Array.Empty<SnapElementCandidate>();
+        _hoverHierarchyIndex = 0;
+        _hasManualSnapLevel = false;
+        _lastSnapValid = false;
+        _hasHoverPreview = false;
+        ResetHoverAnimation();
+    }
+
+    internal void SetUIElementSessionForTest(UIElementSnapshotSession? session)
+    {
+        if (ReferenceEquals(_uiElementSession, session))
+        {
+            _hoverHierarchy = Array.Empty<SnapElementCandidate>();
+            _hoverHierarchyIndex = 0;
+            _hasManualSnapLevel = false;
+            _lastSnapValid = false;
+            _hasHoverPreview = false;
+            ResetHoverAnimation();
+            return;
+        }
+        DetachUIElementSession();
+        _uiElementSession = session;
+        if (session is not null)
+            session.ElementsUpdated += OnUIElementsUpdated;
+    }
+
+    private void OnUIElementsUpdated(object? sender, EventArgs e)
+    {
+        if (_closed)
+            return;
+        if (System.Threading.Interlocked.Exchange(ref _uiElementsRefreshQueued, 1) != 0)
+            return;
+        try
+        {
+            Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(OnUIElementsRefreshOnUIThread));
+        }
+        catch (Exception)
+        {
+            System.Threading.Interlocked.Exchange(ref _uiElementsRefreshQueued, 0);
+        }
+    }
+
+    private void OnUIElementsRefreshOnUIThread()
+    {
+        System.Threading.Interlocked.Exchange(ref _uiElementsRefreshQueued, 0);
+        if (_closed || IsPinEditMode)
+            return;
+        if (_state != OverlayState.Hovering || _shapeMode != SelectionShapeMode.Rectangle ||
+            !_pointerInside || _pointerOverChrome)
+            return;
+        _lastSnapValid = false;
+        UpdateHoverPreviewAt(_cursorDip, force: true);
+        UpdateMagnifierContent();
+        LayoutOverlays();
+    }
+
+    private bool TryResolveVirtualPointAtDip(WpfPoint dip, out int vx, out int vy)
+    {
+        vx = 0;
+        vy = 0;
         int width = _desktop.VirtualBounds.Width;
         int height = _desktop.VirtualBounds.Height;
         if (width <= 0 || height <= 0 || _scaleX <= 0 || _scaleY <= 0)
-            return;
-
+            return false;
         int imgX = Math.Clamp((int)Math.Floor(dip.X / _scaleX), 0, width - 1);
         int imgY = Math.Clamp((int)Math.Floor(dip.Y / _scaleY), 0, height - 1);
-        int vx = _desktop.VirtualBounds.X + imgX;
-        int vy = _desktop.VirtualBounds.Y + imgY;
+        vx = _desktop.VirtualBounds.X + imgX;
+        vy = _desktop.VirtualBounds.Y + imgY;
+        return true;
+    }
+
+    private void UpdateHoverPreviewAt(WpfPoint dip, bool force = false)
+    {
+        if (!TryResolveVirtualPointAtDip(dip, out int vx, out int vy))
+            return;
+        int width = _desktop.VirtualBounds.Width;
+        int height = _desktop.VirtualBounds.Height;
+
         if (!force && _lastSnapValid && vx == _lastSnapVx && vy == _lastSnapVy)
             return;
         _lastSnapVx = vx;
         _lastSnapVy = vy;
         _lastSnapValid = true;
+
+        if (_hasManualSnapLevel &&
+            (Math.Abs(vx - _manualSnapAnchorVx) > 3 || Math.Abs(vy - _manualSnapAnchorVy) > 3))
+        {
+            _hasManualSnapLevel = false;
+            _hoverHierarchyIndex = 0;
+        }
+        if (force && !_hasManualSnapLevel)
+            _hoverHierarchyIndex = 0;
+
+        IReadOnlyList<SnapElementCandidate> hierarchy = QueryHoverHierarchy(vx, vy);
+        int index = 0;
+        if (_hasManualSnapLevel && hierarchy.Count > 0)
+        {
+            int match = -1;
+            for (int i = 0; i < hierarchy.Count; i++)
+            {
+                PhysicalRect candidateImage = _desktop.VirtualToImageRect(hierarchy[i].PhysicalBounds);
+                if (candidateImage == _hoverImageRect)
+                {
+                    match = i;
+                    break;
+                }
+            }
+            index = match >= 0 ? match : Math.Clamp(_hoverHierarchyIndex, 0, hierarchy.Count - 1);
+        }
+        _hoverHierarchy = hierarchy;
+        _hoverHierarchyIndex = index;
+
+        PhysicalRect imageRect;
+        if (hierarchy.Count > 0)
+        {
+            imageRect = _desktop.VirtualToImageRect(hierarchy[index].PhysicalBounds);
+            if (imageRect.Width <= 0 || imageRect.Height <= 0)
+                imageRect = new PhysicalRect(0, 0, width, height);
+        }
+        else
+        {
+            imageRect = new PhysicalRect(0, 0, width, height);
+        }
+
+        if (!_hasHoverPreview || imageRect != _hoverImageRect)
+        {
+            _hoverImageRect = imageRect;
+            _hasHoverPreview = true;
+            UpdateHoverAnimationTarget();
+            _chromeLayer.InvalidateVisual();
+        }
+        else
+        {
+            _hasHoverPreview = true;
+        }
+    }
+
+    private IReadOnlyList<SnapElementCandidate> QueryHoverHierarchy(int vx, int vy)
+    {
+        UIElementSnapshotSession? session = _uiElementSession;
+        if (session is not null)
+        {
+            try
+            {
+                session.PrioritizeWindowAtVirtualPoint(vx, vy);
+                IReadOnlyList<SnapElementCandidate>? hierarchy = session.QueryHierarchyAtVirtualPoint(vx, vy);
+                if (hierarchy is not null && hierarchy.Count > 0)
+                    return hierarchy;
+            }
+            catch (Exception)
+            {
+                // 快照会话异常时回退到窗口级检测，确保悬停捕捉不中断。
+            }
+        }
 
         PhysicalRect snapVirtual;
         try
@@ -1569,22 +1899,167 @@ public partial class CaptureOverlayWindow : Window
         {
             snapVirtual = _desktop.VirtualBounds;
         }
+        return new[] { new SnapElementCandidate(snapVirtual, IntPtr.Zero, SnapElementKind.Window, 0) };
+    }
 
-        PhysicalRect imageRect = _desktop.VirtualToImageRect(snapVirtual);
-        if (imageRect.Width <= 0 || imageRect.Height <= 0)
-            imageRect = new PhysicalRect(0, 0, width, height);
+    internal void SimulateHoverAtDipForTest(WpfPoint dip, bool force = true)
+    {
+        if (_closed || !IsFinitePoint(dip))
+            return;
+        _cursorDip = dip;
+        _pointerInside = IsPointInsideRoot(dip);
+        _pointerOverChrome = IsPointerOverChrome(dip);
+        UpdateCursorPixelFromDip(dip);
+        UpdateHoverPreviewAt(dip, force);
+        UpdateMagnifierContent();
+        LayoutOverlays();
+    }
 
-        if (!_hasHoverPreview || imageRect != _hoverImageRect)
+    internal bool StepHoverHierarchyForTest(int delta, bool wrap = false) => StepHoverHierarchy(delta, wrap);
+
+    private bool StepHoverHierarchy(int delta, bool wrap)
+    {
+        if (_closed || delta == 0 || _hoverHierarchy.Count <= 1)
+            return false;
+        int count = _hoverHierarchy.Count;
+        int next = _hoverHierarchyIndex + delta;
+        if (wrap)
+            next = ((next % count) + count) % count;
+        else
+            next = Math.Clamp(next, 0, count - 1);
+        if (next == _hoverHierarchyIndex)
+            return false;
+
+        _hoverHierarchyIndex = next;
+        _hasManualSnapLevel = true;
+        int anchorVx = _lastSnapVx;
+        int anchorVy = _lastSnapVy;
+        if (!_lastSnapValid && TryResolveVirtualPointAtDip(_cursorDip, out int cvx, out int cvy))
         {
-            _hoverImageRect = imageRect;
-            _hasHoverPreview = true;
-            _chromeLayer.InvalidateVisual();
+            anchorVx = cvx;
+            anchorVy = cvy;
+        }
+        _manualSnapAnchorVx = anchorVx;
+        _manualSnapAnchorVy = anchorVy;
+        ApplyCurrentHoverHierarchyCandidate();
+        return true;
+    }
+
+    private void ApplyCurrentHoverHierarchyCandidate()
+    {
+        int width = _desktop.VirtualBounds.Width;
+        int height = _desktop.VirtualBounds.Height;
+        PhysicalRect imageRect;
+        if (_hoverHierarchy.Count > 0 && _hoverHierarchyIndex >= 0 && _hoverHierarchyIndex < _hoverHierarchy.Count)
+        {
+            imageRect = _desktop.VirtualToImageRect(_hoverHierarchy[_hoverHierarchyIndex].PhysicalBounds);
+            if (imageRect.Width <= 0 || imageRect.Height <= 0)
+                imageRect = new PhysicalRect(0, 0, Math.Max(1, width), Math.Max(1, height));
         }
         else
         {
-            _hasHoverPreview = true;
+            imageRect = new PhysicalRect(0, 0, Math.Max(1, width), Math.Max(1, height));
         }
+        _hoverImageRect = imageRect;
+        _hasHoverPreview = true;
+        UpdateHoverAnimationTarget();
+        _chromeLayer.InvalidateVisual();
+        UpdateMagnifierContent();
+        LayoutOverlays();
     }
+
+    private static bool HoverRectEdgesDiffer(WpfRect a, WpfRect b) =>
+        Math.Abs(a.Left - b.Left) > HoverAnimEpsilonDip ||
+        Math.Abs(a.Top - b.Top) > HoverAnimEpsilonDip ||
+        Math.Abs(a.Right - b.Right) > HoverAnimEpsilonDip ||
+        Math.Abs(a.Bottom - b.Bottom) > HoverAnimEpsilonDip;
+
+    private void UpdateHoverAnimationTarget()
+    {
+        WpfRect target = ToDipRect(_hoverImageRect);
+        if (!_hasAnimatedHoverRect)
+        {
+            StopHoverAnimation();
+            _animatedHoverDipRect = target;
+            _hasAnimatedHoverRect = true;
+            return;
+        }
+        if (HoverRectEdgesDiffer(_animatedHoverDipRect, target))
+            StartHoverAnimation();
+    }
+
+    private void StartHoverAnimation()
+    {
+        if (_hoverAnimRunning)
+            return;
+        _hoverAnimRunning = true;
+        _hoverAnimLastTimestamp = Stopwatch.GetTimestamp();
+        CompositionTarget.Rendering += OnHoverAnimRendering;
+    }
+
+    private void StopHoverAnimation()
+    {
+        if (!_hoverAnimRunning)
+            return;
+        _hoverAnimRunning = false;
+        CompositionTarget.Rendering -= OnHoverAnimRendering;
+    }
+
+    private void ResetHoverAnimation()
+    {
+        StopHoverAnimation();
+        _hasAnimatedHoverRect = false;
+        _animatedHoverDipRect = WpfRect.Empty;
+    }
+
+    private void OnHoverAnimRendering(object? sender, EventArgs e)
+    {
+        if (_closed || !_hoverAnimRunning)
+        {
+            StopHoverAnimation();
+            return;
+        }
+        if (!_hasHoverPreview || _state != OverlayState.Hovering || _shapeMode != SelectionShapeMode.Rectangle || IsPinEditMode)
+        {
+            StopHoverAnimation();
+            return;
+        }
+        long now = Stopwatch.GetTimestamp();
+        double dt = (now - _hoverAnimLastTimestamp) / (double)Stopwatch.Frequency;
+        _hoverAnimLastTimestamp = now;
+        StepHoverAnimation(dt);
+    }
+
+    private void StepHoverAnimation(double dtSeconds)
+    {
+        if (!_hasAnimatedHoverRect || !_hasHoverPreview || !double.IsFinite(dtSeconds))
+            return;
+        WpfRect target = ToDipRect(_hoverImageRect);
+        double dt = Math.Clamp(dtSeconds, 0.001, 0.050);
+        double alpha = 1.0 - Math.Exp(-dt / HoverAnimTauSeconds);
+        WpfRect current = _animatedHoverDipRect;
+        double l = current.Left + (target.Left - current.Left) * alpha;
+        double t = current.Top + (target.Top - current.Top) * alpha;
+        double r = current.Right + (target.Right - current.Right) * alpha;
+        double b = current.Bottom + (target.Bottom - current.Bottom) * alpha;
+        bool converged =
+            Math.Abs(target.Left - l) <= HoverAnimEpsilonDip &&
+            Math.Abs(target.Top - t) <= HoverAnimEpsilonDip &&
+            Math.Abs(target.Right - r) <= HoverAnimEpsilonDip &&
+            Math.Abs(target.Bottom - b) <= HoverAnimEpsilonDip;
+        if (converged)
+        {
+            _animatedHoverDipRect = target;
+            StopHoverAnimation();
+        }
+        else
+        {
+            _animatedHoverDipRect = new WpfRect(l, t, Math.Max(1.0, r - l), Math.Max(1.0, b - t));
+        }
+        _chromeLayer.InvalidateVisual();
+    }
+
+    internal void AdvanceHoverAnimationForTest(double dtSeconds) => StepHoverAnimation(dtSeconds);
 
     private bool IsPointerOverChrome(WpfPoint p)
     {
@@ -1609,7 +2084,19 @@ public partial class CaptureOverlayWindow : Window
         _shapeRectangleButton = ShapeRectangleButton;
         _shapePolygonButton = ShapePolygonButton;
         _shapeFreeformButton = ShapeFreeformButton;
+        ShapeModeCapsule.LayoutUpdated += OnShapeModeCapsuleLayoutUpdated;
         UpdateShapeModeCapsuleVisuals();
+    }
+
+    private Button? GetShapeModeButton(SelectionShapeMode mode)
+    {
+        if (mode == SelectionShapeMode.Rectangle)
+            return _shapeRectangleButton;
+        if (mode == SelectionShapeMode.Polygon)
+            return _shapePolygonButton;
+        if (mode == SelectionShapeMode.Freeform)
+            return _shapeFreeformButton;
+        return null;
     }
 
     private void UpdateShapeModeCapsuleVisuals()
@@ -1620,6 +2107,121 @@ public partial class CaptureOverlayWindow : Window
             _shapePolygonButton.Tag = _shapeMode == SelectionShapeMode.Polygon ? "Active" : "Normal";
         if (_shapeFreeformButton is not null)
             _shapeFreeformButton.Tag = _shapeMode == SelectionShapeMode.Freeform ? "Active" : "Normal";
+        UpdateShapeModeIndicator(animate: true);
+    }
+
+    private void OnShapeModeCapsuleLayoutUpdated(object? sender, EventArgs e)
+    {
+        if (_closed)
+            return;
+        if (ShapeModeCapsule.Visibility != Visibility.Visible)
+            return;
+        UpdateShapeModeIndicator(animate: false);
+    }
+
+    private bool TryGetShapeIndicatorTarget(Button active, out double x, out double width)
+    {
+        x = 0.0;
+        width = 0.0;
+        if (active.ActualWidth <= 0 || ShapeModeCapsuleGrid.ActualWidth <= 0)
+            return false;
+        try
+        {
+            WpfPoint origin = active.TranslatePoint(new WpfPoint(0, 0), ShapeModeCapsuleGrid);
+            x = origin.X;
+            width = active.ActualWidth;
+            return double.IsFinite(x) && double.IsFinite(width) && width > 0;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    private void UpdateShapeModeIndicator(bool animate)
+    {
+        Button? active = GetShapeModeButton(_shapeMode);
+        if (active is null)
+            return;
+        if (ShapeModeCapsule.Visibility != Visibility.Visible)
+        {
+            _shapeIndicatorReady = false;
+            _shapeIndicatorTargetValid = false;
+            ShapeModeActiveIndicator.Visibility = Visibility.Collapsed;
+            ClearShapeModeButtonBackgrounds();
+            return;
+        }
+        if (!TryGetShapeIndicatorTarget(active, out double x, out double width))
+        {
+            ShapeModeActiveIndicator.Visibility = Visibility.Collapsed;
+            SetShapeIndicatorFallback(active);
+            return;
+        }
+        bool same = _shapeIndicatorReady && _shapeIndicatorTargetValid &&
+                    Math.Abs(_shapeIndicatorTargetX - x) < 0.01 &&
+                    Math.Abs(_shapeIndicatorTargetWidth - width) < 0.01;
+        if (same)
+            return;
+
+        bool canAnimate = animate && _shapeIndicatorReady && _shapeIndicatorTargetValid;
+        _shapeIndicatorTargetX = x;
+        _shapeIndicatorTargetWidth = width;
+        _shapeIndicatorTargetValid = true;
+        _shapeIndicatorReady = true;
+        ShapeModeActiveIndicator.Visibility = Visibility.Visible;
+        ClearShapeModeButtonBackgrounds();
+        if (canAnimate)
+            AnimateShapeIndicator(x, width);
+        else
+            SnapShapeIndicator(x, width);
+    }
+
+    private void SnapShapeIndicator(double x, double width)
+    {
+        StopShapeIndicatorAnimations();
+        ShapeModeIndicatorTransform.X = x;
+        ShapeModeActiveIndicator.Width = width;
+    }
+
+    private void AnimateShapeIndicator(double x, double width)
+    {
+        TimeSpan duration = TimeSpan.FromMilliseconds(160);
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var xAnimation = new DoubleAnimation(x, duration)
+        {
+            EasingFunction = ease,
+            FillBehavior = FillBehavior.HoldEnd
+        };
+        var widthAnimation = new DoubleAnimation(width, duration)
+        {
+            EasingFunction = ease,
+            FillBehavior = FillBehavior.HoldEnd
+        };
+        ShapeModeIndicatorTransform.BeginAnimation(TranslateTransform.XProperty, xAnimation, HandoffBehavior.SnapshotAndReplace);
+        ShapeModeActiveIndicator.BeginAnimation(FrameworkElement.WidthProperty, widthAnimation, HandoffBehavior.SnapshotAndReplace);
+    }
+
+    private void StopShapeIndicatorAnimations()
+    {
+        ShapeModeIndicatorTransform.BeginAnimation(TranslateTransform.XProperty, null);
+        ShapeModeActiveIndicator.BeginAnimation(FrameworkElement.WidthProperty, null);
+    }
+
+    private void ClearShapeModeButtonBackgrounds()
+    {
+        // 清除本地值而非写入 Transparent 本地值，否则会压住样式里的悬停背景触发器。
+        if (_shapeRectangleButton is not null)
+            _shapeRectangleButton.ClearValue(System.Windows.Controls.Control.BackgroundProperty);
+        if (_shapePolygonButton is not null)
+            _shapePolygonButton.ClearValue(System.Windows.Controls.Control.BackgroundProperty);
+        if (_shapeFreeformButton is not null)
+            _shapeFreeformButton.ClearValue(System.Windows.Controls.Control.BackgroundProperty);
+    }
+
+    private void SetShapeIndicatorFallback(Button active)
+    {
+        ClearShapeModeButtonBackgrounds();
+        active.SetResourceReference(System.Windows.Controls.Control.BackgroundProperty, "AccentBrush");
     }
 
     private void OnShapeModeButtonClick(object sender, RoutedEventArgs e)
@@ -1649,6 +2251,7 @@ public partial class CaptureOverlayWindow : Window
         _dragStartPolygonPoints = null;
         _hasHoverPreview = false;
         _lastSnapValid = false;
+        ResetHoverAnimation();
         _pointerOverChrome = IsPointerOverChrome(_cursorDip);
         UpdateShapeModeCapsuleVisuals();
         if (mode == SelectionShapeMode.Rectangle && _pointerInside && !_pointerOverChrome)
@@ -1665,6 +2268,7 @@ public partial class CaptureOverlayWindow : Window
         ClearShapeDrafts();
         _hasHoverPreview = false;
         _lastSnapValid = false;
+        ResetHoverAnimation();
         UpdateShapeModeCapsuleVisuals();
         _chromeLayer.InvalidateVisual();
         _annotationLayer.InvalidateVisual();
@@ -1771,6 +2375,7 @@ public partial class CaptureOverlayWindow : Window
         _hasSelection = true;
         _hasHoverPreview = false;
         _lastSnapValid = false;
+        ResetHoverAnimation();
         _state = OverlayState.Selected;
         _activeTool = AnnotationToolKind.None;
         RootGrid.Cursor = WpfCursors.Arrow;
@@ -1963,6 +2568,551 @@ public partial class CaptureOverlayWindow : Window
         LayoutOverlays();
     }
 
+    // =====================================================================
+    // 几何标注（矩形 / 椭圆 / 箭头）选中与二次编辑
+    // =====================================================================
+
+    private static bool IsShapeEditingTool(AnnotationToolKind tool) =>
+        tool is AnnotationToolKind.Rectangle or AnnotationToolKind.Ellipse or AnnotationToolKind.Arrow;
+
+    private static bool IsFreehandTool(AnnotationToolKind tool) =>
+        tool is AnnotationToolKind.Brush or AnnotationToolKind.Mosaic or AnnotationToolKind.Highlighter or AnnotationToolKind.NumberMarker;
+
+    private static bool IsEditableShapeAnnotation(ShapeAnnotation shape) =>
+        shape.ShapeKind is AnnotationToolKind.Rectangle or AnnotationToolKind.Ellipse or AnnotationToolKind.Arrow;
+
+    private static WpfCursor CursorForShapeHandle(ShapeAnnotation shape, int handleIndex) =>
+        shape.ShapeKind == AnnotationToolKind.Arrow ? WpfCursors.SizeAll : CursorForAnchor(handleIndex);
+
+    private ShapeAnnotation? FindShape(Guid id)
+    {
+        IReadOnlyList<AnnotationItem> items = _engine.Items;
+        for (int i = 0; i < items.Count; i++)
+        {
+            if (items[i] is ShapeAnnotation shape && shape.Id == id)
+                return shape;
+        }
+        return null;
+    }
+
+    private ShapeAnnotation? FindSelectedShape() =>
+        _selectedShapeId.HasValue ? FindShape(_selectedShapeId.Value) : null;
+
+    private ShapeAnnotation? HitTestShapeAtDip(WpfPoint pos)
+    {
+        if (!_hasSelection || !IsInsideActiveSelectionDip(pos) || _scaleX <= 0 || _scaleY <= 0)
+            return null;
+        var imgPt = new WpfPoint(pos.X / _scaleX, pos.Y / _scaleY);
+        return AnnotationRenderer.HitTestShape(_engine.Items, imgPt, 8.0);
+    }
+
+    private int HitTestSelectedShapeHandleAtDip(WpfPoint pos, out ShapeAnnotation? shape)
+    {
+        shape = _shapeDragPreview ?? FindSelectedShape();
+        if (shape is null || _scaleX <= 0 || _scaleY <= 0)
+            return -1;
+        var imgPt = new WpfPoint(pos.X / _scaleX, pos.Y / _scaleY);
+        double radiusPx = 9.0 / Math.Max(0.0001, Math.Min(_scaleX, _scaleY));
+        return AnnotationRenderer.HitTestShapeHandle(shape, imgPt, radiusPx);
+    }
+
+    private static bool HasShapeGeometryChanged(ShapeAnnotation a, ShapeAnnotation b)
+    {
+        const double epsilon = 1e-6;
+        return Math.Abs(a.StartX - b.StartX) > epsilon ||
+               Math.Abs(a.StartY - b.StartY) > epsilon ||
+               Math.Abs(a.EndX - b.EndX) > epsilon ||
+               Math.Abs(a.EndY - b.EndY) > epsilon;
+    }
+
+    private void SyncOptionIndexesToStyle(WpfColor color, double thickness)
+    {
+        bool paletteMatch = false;
+        for (int i = 0; i < PaletteColors.Length; i++)
+        {
+            if (PaletteColors[i] == color)
+            {
+                _colorIndex = i;
+                _textColorOverride = null;
+                paletteMatch = true;
+                break;
+            }
+        }
+        if (!paletteMatch)
+        {
+            _colorIndex = Math.Clamp(_colorIndex, 0, PaletteColors.Length - 1);
+            _textColorOverride = color;
+        }
+
+        int bestSize = Math.Clamp(_sizeIndex, 0, StrokeLevels.Length - 1);
+        double bestDiff = double.MaxValue;
+        for (int i = 0; i < StrokeLevels.Length; i++)
+        {
+            double diff = Math.Abs(StrokeLevels[i] - thickness);
+            if (diff < bestDiff)
+            {
+                bestDiff = diff;
+                bestSize = i;
+            }
+        }
+        _sizeIndex = bestSize;
+    }
+
+    private bool ApplyStyleToSelectedShape(WpfColor? color, double? strokeThickness)
+    {
+        ShapeAnnotation? selectedShape = FindSelectedShape();
+        if (selectedShape is null)
+            return false;
+        WpfColor newColor = color ?? selectedShape.StrokeColor;
+        double newThickness = strokeThickness ?? selectedShape.StrokeThickness;
+        if (!double.IsFinite(newThickness) || newThickness <= 0)
+            return false;
+        if (newColor == selectedShape.StrokeColor && Math.Abs(newThickness - selectedShape.StrokeThickness) <= 1e-9)
+        {
+            SyncOptionIndexesToStyle(newColor, newThickness);
+            UpdateOptionSelection();
+            return true;
+        }
+        ShapeAnnotation updated = selectedShape.Clone();
+        updated.StrokeColor = newColor;
+        updated.StrokeThickness = newThickness;
+        if (!_engine.UpdateItem(selectedShape.Id, updated))
+            return false;
+        SyncOptionIndexesToStyle(newColor, newThickness);
+        UpdateOptionSelection();
+        _annotationLayer.InvalidateVisual();
+        _chromeLayer.InvalidateVisual();
+        return true;
+    }
+
+    private bool SelectShape(Guid? id)
+    {
+        if (!id.HasValue)
+        {
+            ClearSelectedShape();
+            return true;
+        }
+        ShapeAnnotation? shape = FindShape(id.Value);
+        if (shape is null)
+        {
+            ClearSelectedShape();
+            return false;
+        }
+        _selectedShapeId = id.Value;
+        _hoveredShapeId = null;
+        _hoveredShapeHandle = -1;
+        _activeShapeHandle = -1;
+        _shapeDragOriginal = null;
+        _shapeDragPreview = null;
+        if (_state == OverlayState.Selected && _activeTool == AnnotationToolKind.None)
+        {
+            SyncOptionIndexesToStyle(shape.StrokeColor, shape.StrokeThickness);
+            RebuildOptions();
+        }
+        else
+        {
+            UpdateOptionSelection();
+        }
+        _annotationLayer.InvalidateVisual();
+        _chromeLayer.InvalidateVisual();
+        UpdateCursorForState();
+        LayoutOverlays();
+        return true;
+    }
+
+    private void ClearSelectedShape()
+    {
+        _selectedShapeId = null;
+        _hoveredShapeId = null;
+        _hoveredShapeHandle = -1;
+        _activeShapeHandle = -1;
+        _shapeDragOriginal = null;
+        _shapeDragPreview = null;
+        if (_state == OverlayState.Selected && _activeTool == AnnotationToolKind.None)
+            RebuildOptions();
+        _annotationLayer.InvalidateVisual();
+        _chromeLayer.InvalidateVisual();
+    }
+
+    private void ResetShapeEditingState()
+    {
+        _selectedShapeId = null;
+        _hoveredShapeId = null;
+        _hoveredShapeHandle = -1;
+        _activeShapeHandle = -1;
+        _shapeDragOriginal = null;
+        _shapeDragPreview = null;
+    }
+
+    private void SetShapeHover(int handleIndex, Guid? shapeId)
+    {
+        if (_hoveredShapeHandle == handleIndex && _hoveredShapeId == shapeId)
+            return;
+        _hoveredShapeHandle = handleIndex;
+        _hoveredShapeId = shapeId;
+        _chromeLayer.InvalidateVisual();
+    }
+
+    private void ClearShapeHover(bool refresh)
+    {
+        bool changed = _hoveredShapeId.HasValue || _hoveredShapeHandle != -1;
+        _hoveredShapeId = null;
+        _hoveredShapeHandle = -1;
+        if (changed && refresh)
+            _chromeLayer.InvalidateVisual();
+    }
+
+    private void ApplyShapeHoverForDrawingTool(WpfPoint pos)
+    {
+        bool canHit = IsShapeEditingTool(_activeTool) ||
+                      (_selectedShapeId.HasValue && IsFreehandTool(_activeTool));
+        if (!canHit || !_hasSelection || !IsInsideActiveSelectionDip(pos))
+        {
+            ClearShapeHover(true);
+            RootGrid.Cursor = WpfCursors.Cross;
+            return;
+        }
+        ShapeAnnotation? selectedShape = FindSelectedShape();
+        int handle = HitTestSelectedShapeHandleAtDip(pos, out ShapeAnnotation? handleShape);
+        if (handle >= 0 && handleShape is not null)
+        {
+            SetShapeHover(handle, null);
+            RootGrid.Cursor = CursorForShapeHandle(handleShape, handle);
+            return;
+        }
+        ShapeAnnotation? hoverHit = IsShapeEditingTool(_activeTool) || _selectedShapeId.HasValue
+            ? (IsShapeEditingTool(_activeTool) ? HitTestShapeAtDip(pos) : HitShapeBorderForSelectedOnly(pos, selectedShape))
+            : null;
+        if (hoverHit is not null)
+        {
+            SetShapeHover(-1, hoverHit.Id);
+            RootGrid.Cursor = WpfCursors.SizeAll;
+            return;
+        }
+        SetShapeHover(-1, null);
+        RootGrid.Cursor = WpfCursors.Cross;
+    }
+
+    private ShapeAnnotation? HitShapeBorderForSelectedOnly(WpfPoint pos, ShapeAnnotation? selectedShape)
+    {
+        if (selectedShape is null || !IsInsideActiveSelectionDip(pos) || _scaleX <= 0 || _scaleY <= 0)
+            return null;
+        var imgPt = new WpfPoint(pos.X / _scaleX, pos.Y / _scaleY);
+        ShapeAnnotation? hit = AnnotationRenderer.HitTestShape(new AnnotationItem[] { selectedShape }, imgPt, 8.0);
+        return hit;
+    }
+
+    private void BeginShapeResizeGesture(WpfPoint pos, int handleIndex, ShapeAnnotation shape)
+    {
+        _selectedShapeId = shape.Id;
+        _hoveredShapeHandle = handleIndex;
+        _activeShapeHandle = handleIndex;
+        _hoveredShapeId = null;
+        _shapeDragOriginal = shape.Clone();
+        _shapeDragPreview = null;
+        _shapeDragStartImagePoint = new WpfPoint(pos.X / Math.Max(_scaleX, 0.0001), pos.Y / Math.Max(_scaleY, 0.0001));
+        _downDip = pos;
+        _gesture = GestureMode.ShapeResize;
+        RootGrid.CaptureMouse();
+        RootGrid.Cursor = CursorForShapeHandle(shape, handleIndex);
+        _chromeLayer.InvalidateVisual();
+        _annotationLayer.InvalidateVisual();
+        LayoutOverlays();
+    }
+
+    private void BeginShapeMoveGesture(WpfPoint pos, ShapeAnnotation shape)
+    {
+        _selectedShapeId = shape.Id;
+        _hoveredShapeId = shape.Id;
+        _hoveredShapeHandle = -1;
+        _activeShapeHandle = -1;
+        _shapeDragOriginal = shape.Clone();
+        _shapeDragPreview = null;
+        _shapeDragStartImagePoint = new WpfPoint(pos.X / Math.Max(_scaleX, 0.0001), pos.Y / Math.Max(_scaleY, 0.0001));
+        _downDip = pos;
+        _gesture = GestureMode.ShapeMove;
+        RootGrid.CaptureMouse();
+        RootGrid.Cursor = WpfCursors.SizeAll;
+        _chromeLayer.InvalidateVisual();
+        LayoutOverlays();
+    }
+
+    private bool TryBeginShapeEditGesture(WpfPoint pos, bool allowBorderWithoutSelection)
+    {
+        if (!_hasSelection || _scaleX <= 0 || _scaleY <= 0)
+            return false;
+        if (_selectedShapeId.HasValue)
+        {
+            ShapeAnnotation? selectedShape = FindSelectedShape();
+            int handle = HitTestSelectedShapeHandleAtDip(pos, out ShapeAnnotation? handleShape);
+            if (handle >= 0 && handleShape is not null)
+            {
+                BeginShapeResizeGesture(pos, handle, handleShape);
+                return true;
+            }
+            if (!allowBorderWithoutSelection)
+            {
+                ShapeAnnotation? selectedBorderHit = HitShapeBorderForSelectedOnly(pos, selectedShape);
+                if (selectedBorderHit is not null)
+                {
+                    BeginShapeMoveGesture(pos, selectedBorderHit);
+                    return true;
+                }
+                return false;
+            }
+        }
+        if (!allowBorderWithoutSelection)
+            return false;
+        ShapeAnnotation? hit = HitTestShapeAtDip(pos);
+        if (hit is null)
+            return false;
+        SelectShape(hit.Id);
+        BeginShapeMoveGesture(pos, hit);
+        return true;
+    }
+
+    private void UpdateShapeResizeFromPointer(WpfPoint pos)
+    {
+        if (_shapeDragOriginal is null || !_selectedShapeId.HasValue)
+            return;
+        bool shift = (ReadActiveModifiers() & WpfModifierKeys.Shift) != 0;
+        var imgPt = new WpfPoint(pos.X / Math.Max(_scaleX, 0.0001), pos.Y / Math.Max(_scaleY, 0.0001));
+        _shapeDragPreview = AnnotationRenderer.ResizeShapeByHandle(
+            _shapeDragOriginal,
+            _activeShapeHandle,
+            imgPt,
+            shift,
+            _hasSelection ? _selection : (PhysicalRect?)null);
+    }
+
+    private void UpdateShapeMoveFromPointer(WpfPoint pos)
+    {
+        if (_shapeDragOriginal is null)
+            return;
+        double dipDx = pos.X - _downDip.X;
+        double dipDy = pos.Y - _downDip.Y;
+        if (Math.Sqrt(dipDx * dipDx + dipDy * dipDy) <= 2.0)
+        {
+            _shapeDragPreview = null;
+            return;
+        }
+        var imgPt = new WpfPoint(pos.X / Math.Max(_scaleX, 0.0001), pos.Y / Math.Max(_scaleY, 0.0001));
+        double dx = imgPt.X - _shapeDragStartImagePoint.X;
+        double dy = imgPt.Y - _shapeDragStartImagePoint.Y;
+        _shapeDragPreview = AnnotationRenderer.MoveShapeByDelta(
+            _shapeDragOriginal,
+            dx,
+            dy,
+            _hasSelection ? _selection : (PhysicalRect?)null);
+    }
+
+    private void CommitShapeDragOnMouseUp()
+    {
+        _gesture = GestureMode.None;
+        _activeShapeHandle = -1;
+        ReleasePointerCaptureSafe();
+        ShapeAnnotation? original = _shapeDragOriginal;
+        ShapeAnnotation? preview = _shapeDragPreview;
+        if (original is not null && preview is not null && HasShapeGeometryChanged(original, preview))
+        {
+            _engine.UpdateItem(original.Id, preview);
+            _selectedShapeId = original.Id;
+        }
+        _shapeDragOriginal = null;
+        _shapeDragPreview = null;
+        _pointerOverChrome = IsPointerOverChrome(_cursorDip);
+        _hoveredShapeHandle = -1;
+        _hoveredShapeId = null;
+        UpdateCursorForState();
+        _chromeLayer.InvalidateVisual();
+        _annotationLayer.InvalidateVisual();
+        UpdateToolbarStates();
+        LayoutOverlays();
+    }
+
+    private void CancelShapeDragGesture()
+    {
+        _gesture = GestureMode.None;
+        _activeShapeHandle = -1;
+        ReleasePointerCaptureSafe();
+        _shapeDragOriginal = null;
+        _shapeDragPreview = null;
+        UpdateCursorForState();
+        _chromeLayer.InvalidateVisual();
+        _annotationLayer.InvalidateVisual();
+        LayoutOverlays();
+    }
+
+    private bool DeleteSelectedShape()
+    {
+        if (!_selectedShapeId.HasValue)
+            return false;
+        Guid id = _selectedShapeId.Value;
+        if (!_engine.RemoveItem(id))
+            return false;
+        _selectedShapeId = null;
+        _hoveredShapeId = null;
+        _hoveredShapeHandle = -1;
+        _activeShapeHandle = -1;
+        _shapeDragOriginal = null;
+        _shapeDragPreview = null;
+        _annotationLayer.InvalidateVisual();
+        _chromeLayer.InvalidateVisual();
+        UpdateCursorForState();
+        LayoutOverlays();
+        return true;
+    }
+
+    private void NudgeSelectedShape(double dx, double dy)
+    {
+        ShapeAnnotation? shape = FindSelectedShape();
+        if (shape is null)
+            return;
+        ShapeAnnotation moved = AnnotationRenderer.MoveShapeByDelta(shape, dx, dy, _hasSelection ? _selection : (PhysicalRect?)null);
+        if (!HasShapeGeometryChanged(shape, moved))
+            return;
+        if (!_engine.UpdateItem(shape.Id, moved))
+            return;
+        _annotationLayer.InvalidateVisual();
+        _chromeLayer.InvalidateVisual();
+        UpdateToolbarStates();
+        LayoutOverlays();
+    }
+
+    private void DrawShapeBoundingFrame(DrawingContext dc, ShapeAnnotation shape, WpfPen pen)
+    {
+        double left = Math.Min(shape.StartX, shape.EndX);
+        double right = Math.Max(shape.StartX, shape.EndX);
+        double top = Math.Min(shape.StartY, shape.EndY);
+        double bottom = Math.Max(shape.StartY, shape.EndY);
+        if (shape.ShapeKind == AnnotationToolKind.Arrow)
+        {
+            dc.DrawLine(
+                pen,
+                new WpfPoint(shape.StartX * _scaleX, shape.StartY * _scaleY),
+                new WpfPoint(shape.EndX * _scaleX, shape.EndY * _scaleY));
+            return;
+        }
+        var rect = new WpfRect(
+            left * _scaleX,
+            top * _scaleY,
+            Math.Max(0, right - left) * _scaleX,
+            Math.Max(0, bottom - top) * _scaleY);
+        dc.DrawRectangle(null, pen, rect);
+    }
+
+    private void DrawShapeSelectionFrame(DrawingContext dc, ShapeAnnotation shape, WpfPen pen)
+    {
+        // 矩形 / 椭圆统一画外接矩形虚线框；箭头沿起点到终点画提示线。
+        DrawShapeBoundingFrame(dc, shape, pen);
+    }
+
+    private void DrawShapeHoverOutline(DrawingContext dc, ShapeAnnotation shape, WpfPen pen)
+    {
+        if (shape.ShapeKind != AnnotationToolKind.Ellipse)
+        {
+            DrawShapeBoundingFrame(dc, shape, pen);
+            return;
+        }
+        double left = Math.Min(shape.StartX, shape.EndX);
+        double right = Math.Max(shape.StartX, shape.EndX);
+        double top = Math.Min(shape.StartY, shape.EndY);
+        double bottom = Math.Max(shape.StartY, shape.EndY);
+        double w = Math.Max(0, right - left) * _scaleX;
+        double h = Math.Max(0, bottom - top) * _scaleY;
+        if (w <= 0 || h <= 0)
+            return;
+        dc.DrawEllipse(
+            null,
+            pen,
+            new WpfPoint(left * _scaleX + w * 0.5, top * _scaleY + h * 0.5),
+            w * 0.5,
+            h * 0.5);
+    }
+
+    private void RenderShapeEditingChrome(DrawingContext dc)
+    {
+        if (!_layersReady || _isEditingText || _scaleX <= 0 || _scaleY <= 0)
+            return;
+        if (_gesture == GestureMode.None && _hoveredShapeId.HasValue && _hoveredShapeId != _selectedShapeId)
+        {
+            ShapeAnnotation? hoveredShape = FindShape(_hoveredShapeId.Value);
+            if (hoveredShape is not null && IsEditableShapeAnnotation(hoveredShape))
+                DrawShapeHoverOutline(dc, hoveredShape, ShapeHoverDashPen);
+        }
+        if (!_selectedShapeId.HasValue)
+            return;
+        ShapeAnnotation? selectedShape = _shapeDragPreview ?? FindShape(_selectedShapeId.Value);
+        if (selectedShape is null || !IsEditableShapeAnnotation(selectedShape))
+            return;
+        DrawShapeSelectionFrame(dc, selectedShape, ShapeSelectionDashPen);
+        WpfPoint[] handles = AnnotationRenderer.GetShapeHandleImagePoints(selectedShape);
+        bool isArrow = selectedShape.ShapeKind == AnnotationToolKind.Arrow;
+        for (int i = 0; i < handles.Length; i++)
+        {
+            var center = new WpfPoint(handles[i].X * _scaleX, handles[i].Y * _scaleY);
+            bool highlighted = i == _hoveredShapeHandle ||
+                               (_gesture == GestureMode.ShapeResize && i == _activeShapeHandle);
+            double radius = isArrow ? (highlighted ? 6.5 : 5.0) : (highlighted ? 5.5 : 4.5);
+            if (highlighted)
+                dc.DrawEllipse(null, HoverGlowPen, center, radius + 4.0, radius + 4.0);
+            dc.DrawEllipse(highlighted ? HoverAnchorBrush : WhiteBrush, ShapeHandlePen, center, radius, radius);
+        }
+    }
+
+    // ---- 供 Wave 2 测试与视觉截图使用的 internal 接缝 ----
+    internal Guid? SelectedShapeIdForTest => _selectedShapeId;
+    internal Guid? HoveredShapeIdForTest => _hoveredShapeId;
+    internal void SelectShapeForTest(Guid? id) => SelectShape(id);
+
+    internal bool ResizeSelectedShapeHandleForTest(int handleIndex, WpfPoint targetImagePoint, bool constrainShift = false)
+    {
+        ShapeAnnotation? selectedShape = FindSelectedShape();
+        if (selectedShape is null || handleIndex < 0 || handleIndex >= AnnotationRenderer.GetShapeHandleImagePoints(selectedShape).Length)
+            return false;
+        ShapeAnnotation resized = AnnotationRenderer.ResizeShapeByHandle(
+            selectedShape,
+            handleIndex,
+            targetImagePoint,
+            constrainShift,
+            _hasSelection ? _selection : (PhysicalRect?)null);
+        if (!HasShapeGeometryChanged(selectedShape, resized))
+            return true;
+        if (!_engine.UpdateItem(selectedShape.Id, resized))
+            return false;
+        _annotationLayer.InvalidateVisual();
+        _chromeLayer.InvalidateVisual();
+        UpdateToolbarStates();
+        LayoutOverlays();
+        return true;
+    }
+
+    internal bool MoveSelectedShapeByDeltaForTest(double dx, double dy)
+    {
+        ShapeAnnotation? selectedShape = FindSelectedShape();
+        if (selectedShape is null)
+            return false;
+        ShapeAnnotation moved = AnnotationRenderer.MoveShapeByDelta(
+            selectedShape,
+            dx,
+            dy,
+            _hasSelection ? _selection : (PhysicalRect?)null);
+        if (!HasShapeGeometryChanged(selectedShape, moved))
+            return true;
+        if (!_engine.UpdateItem(selectedShape.Id, moved))
+            return false;
+        _annotationLayer.InvalidateVisual();
+        _chromeLayer.InvalidateVisual();
+        UpdateToolbarStates();
+        LayoutOverlays();
+        return true;
+    }
+
+    internal bool DeleteSelectedShapeForTest() => DeleteSelectedShape();
+
+    internal bool ApplyStyleToSelectedShapeForTest(WpfColor? color = null, double? strokeThickness = null) =>
+        ApplyStyleToSelectedShape(color, strokeThickness);
+
     private void OnRootMouseMove(object sender, WpfMouseEventArgs e)
     {
         if (_closed)
@@ -1987,6 +3137,18 @@ public partial class CaptureOverlayWindow : Window
                 return;
             case GestureMode.DrawDraft:
                 UpdateDraftAt(pos);
+                return;
+            case GestureMode.ShapeResize:
+                UpdateShapeResizeFromPointer(pos);
+                _chromeLayer.InvalidateVisual();
+                _annotationLayer.InvalidateVisual();
+                LayoutOverlays();
+                return;
+            case GestureMode.ShapeMove:
+                UpdateShapeMoveFromPointer(pos);
+                _chromeLayer.InvalidateVisual();
+                _annotationLayer.InvalidateVisual();
+                LayoutOverlays();
                 return;
             case GestureMode.Resize:
                 UpdateResizeFromPointer(pos);
@@ -2064,6 +3226,7 @@ public partial class CaptureOverlayWindow : Window
                         _hoveredAnchor = -1;
                         _chromeLayer.InvalidateVisual();
                     }
+                    ClearShapeHover(true);
                     RootGrid.Cursor = WpfCursors.Arrow;
                 }
                 else
@@ -2074,9 +3237,29 @@ public partial class CaptureOverlayWindow : Window
                         _hoveredAnchor = anchor;
                         _chromeLayer.InvalidateVisual();
                     }
-                    RootGrid.Cursor = anchor >= 0
-                        ? CursorForAnchor(anchor)
-                        : (IsInsideSelectionDip(pos) ? WpfCursors.SizeAll : WpfCursors.Arrow);
+                    if (anchor >= 0)
+                    {
+                        ClearShapeHover(true);
+                        RootGrid.Cursor = CursorForAnchor(anchor);
+                    }
+                    else
+                    {
+                        ShapeAnnotation? selectedShape = FindSelectedShape();
+                        int shapeHandle = HitTestSelectedShapeHandleAtDip(pos, out ShapeAnnotation? handleShape);
+                        if (shapeHandle >= 0 && handleShape is not null)
+                        {
+                            SetShapeHover(shapeHandle, null);
+                            RootGrid.Cursor = CursorForShapeHandle(handleShape, shapeHandle);
+                        }
+                        else
+                        {
+                            ShapeAnnotation? hoverHit = IsInsideSelectionDip(pos) ? HitTestShapeAtDip(pos) : null;
+                            SetShapeHover(-1, hoverHit?.Id);
+                            RootGrid.Cursor = hoverHit is not null || IsInsideSelectionDip(pos)
+                                ? WpfCursors.SizeAll
+                                : WpfCursors.Arrow;
+                        }
+                    }
                 }
                 LayoutOverlays();
                 break;
@@ -2090,16 +3273,26 @@ public partial class CaptureOverlayWindow : Window
                 }
                 if (_pointerOverChrome)
                 {
+                    ClearShapeHover(true);
                     RootGrid.Cursor = WpfCursors.Arrow;
                 }
                 else if (_activeTool == AnnotationToolKind.Text)
                 {
+                    ClearShapeHover(true);
                     RootGrid.Cursor = IsInsideActiveSelectionDip(pos) ? WpfCursors.IBeam : WpfCursors.Arrow;
                 }
                 else
                 {
                     // 多边形选区的透明空隙不参与绘制：仅轮廓内部显示十字，外部保持箭头，避免误以为可落笔。
-                    RootGrid.Cursor = IsPolygonSelectionActive && !IsInsidePolygonDip(pos) ? WpfCursors.Arrow : WpfCursors.Cross;
+                    if (IsPolygonSelectionActive && !IsInsidePolygonDip(pos))
+                    {
+                        ClearShapeHover(true);
+                        RootGrid.Cursor = WpfCursors.Arrow;
+                    }
+                    else
+                    {
+                        ApplyShapeHoverForDrawingTool(pos);
+                    }
                 }
                 LayoutOverlays();
                 break;
@@ -2181,6 +3374,11 @@ public partial class CaptureOverlayWindow : Window
                             e.Handled = true;
                             break;
                         }
+                        if (_selectedShapeId.HasValue && TryBeginShapeEditGesture(pos, allowBorderWithoutSelection: true))
+                        {
+                            e.Handled = true;
+                            break;
+                        }
                         e.Handled = true;
                         CompleteFromDoubleClick();
                         break;
@@ -2227,6 +3425,7 @@ public partial class CaptureOverlayWindow : Window
                 int anchor = HitTestAnchor(pos);
                 if (anchor >= 0)
                 {
+                    ClearShapeHover(true);
                     _hoveredAnchor = anchor;
                     _activeAnchor = anchor;
                     _dragStartSelection = _selection;
@@ -2238,41 +3437,50 @@ public partial class CaptureOverlayWindow : Window
                     LayoutOverlays();
                     e.Handled = true;
                 }
-                else if (e.ClickCount >= 2 && IsInsideSelectionDip(pos))
+                else if (TryBeginShapeEditGesture(pos, allowBorderWithoutSelection: true))
                 {
-                    TextAnnotation? hitOnDoubleClick = HitTestTextAtDip(pos);
-                    if (hitOnDoubleClick is not null)
-                    {
-                        EnterTextToolAndEditExisting(hitOnDoubleClick);
-                        e.Handled = true;
-                        break;
-                    }
-                    e.Handled = true;
-                    CompleteFromDoubleClick();
-                    break;
-                }
-                else if (IsInsideSelectionDip(pos))
-                {
-                    _activeAnchor = -1;
-                    _hoveredAnchor = -1;
-                    _dragStartSelection = _selection;
-                    _downDip = pos;
-                    _gesture = GestureMode.Move;
-                    RootGrid.CaptureMouse();
-                    RootGrid.Cursor = WpfCursors.SizeAll;
-                    _chromeLayer.InvalidateVisual();
-                    LayoutOverlays();
                     e.Handled = true;
                 }
                 else
                 {
-                    if (IsPinEditMode)
+                    if (_selectedShapeId.HasValue)
+                        ClearSelectedShape();
+                    if (e.ClickCount >= 2 && IsInsideSelectionDip(pos))
                     {
+                        TextAnnotation? hitOnDoubleClick = HitTestTextAtDip(pos);
+                        if (hitOnDoubleClick is not null)
+                        {
+                            EnterTextToolAndEditExisting(hitOnDoubleClick);
+                            e.Handled = true;
+                            break;
+                        }
                         e.Handled = true;
+                        CompleteFromDoubleClick();
                         break;
                     }
-                    ClearToHovering(clearAnnotations: true);
-                    e.Handled = true;
+                    if (IsInsideSelectionDip(pos))
+                    {
+                        _activeAnchor = -1;
+                        _hoveredAnchor = -1;
+                        _dragStartSelection = _selection;
+                        _downDip = pos;
+                        _gesture = GestureMode.Move;
+                        RootGrid.CaptureMouse();
+                        RootGrid.Cursor = WpfCursors.SizeAll;
+                        _chromeLayer.InvalidateVisual();
+                        LayoutOverlays();
+                        e.Handled = true;
+                    }
+                    else
+                    {
+                        if (IsPinEditMode)
+                        {
+                            e.Handled = true;
+                            break;
+                        }
+                        ClearToHovering(clearAnnotations: true);
+                        e.Handled = true;
+                    }
                 }
                 break;
 
@@ -2287,6 +3495,13 @@ public partial class CaptureOverlayWindow : Window
                         e.Handled = true;
                         break;
                     }
+                    // 双击落在选中图形的控制手柄 / 边框上：进入拖拽调整而不是误提交整张截图。
+                    if ((IsShapeEditingTool(_activeTool) || _selectedShapeId.HasValue) &&
+                        TryBeginShapeEditGesture(pos, allowBorderWithoutSelection: IsShapeEditingTool(_activeTool)))
+                    {
+                        e.Handled = true;
+                        break;
+                    }
                     e.Handled = true;
                     CompleteFromDoubleClick();
                     break;
@@ -2294,6 +3509,7 @@ public partial class CaptureOverlayWindow : Window
                 if (_activeTool == AnnotationToolKind.None)
                 {
                     _state = OverlayState.Selected;
+                    ResetHoverAnimation();
                     UpdateToolbarStates();
                     LayoutOverlays();
                     e.Handled = true;
@@ -2319,6 +3535,20 @@ public partial class CaptureOverlayWindow : Window
                         BeginTextEditingExisting(existingHit);
                     else
                         BeginTextEditing(DipToImagePoint(pos));
+                    e.Handled = true;
+                    break;
+                }
+
+                if (IsShapeEditingTool(_activeTool) || IsFreehandTool(_activeTool))
+                {
+                    if (TryBeginShapeEditGesture(pos, allowBorderWithoutSelection: IsShapeEditingTool(_activeTool)))
+                    {
+                        e.Handled = true;
+                        break;
+                    }
+                    if (_selectedShapeId.HasValue)
+                        ClearSelectedShape();
+                    BeginDraft(pos);
                     e.Handled = true;
                     break;
                 }
@@ -2402,6 +3632,11 @@ public partial class CaptureOverlayWindow : Window
                 break;
             }
 
+            case GestureMode.ShapeResize:
+            case GestureMode.ShapeMove:
+                CommitShapeDragOnMouseUp();
+                break;
+
             case GestureMode.PolygonVertexDrag:
             {
                 _gesture = GestureMode.None;
@@ -2427,8 +3662,20 @@ public partial class CaptureOverlayWindow : Window
             {
                 _gesture = GestureMode.None;
                 ReleasePointerCaptureSafe();
+                // 行为 A：画完松手后自动保持选中刚提交的几何图形，直接露出手柄方便微调。
+                ShapeAnnotation? committedShape = _engine.ActiveDraft as ShapeAnnotation;
                 _engine.CommitDraft();
+                if (committedShape is not null && FindShape(committedShape.Id) is not null)
+                {
+                    _selectedShapeId = committedShape.Id;
+                    _hoveredShapeId = null;
+                    _hoveredShapeHandle = -1;
+                    _activeShapeHandle = -1;
+                    SyncOptionIndexesToStyle(committedShape.StrokeColor, committedShape.StrokeThickness);
+                    UpdateOptionSelection();
+                }
                 _annotationLayer.InvalidateVisual();
+                _chromeLayer.InvalidateVisual();
                 UpdateToolbarStates();
                 LayoutOverlays();
                 break;
@@ -2447,6 +3694,7 @@ public partial class CaptureOverlayWindow : Window
                 _hoveredAnchor = -1;
                 _chromeLayer.InvalidateVisual();
             }
+            ClearShapeHover(true);
             LayoutOverlays();
         }
     }
@@ -2472,6 +3720,7 @@ public partial class CaptureOverlayWindow : Window
 
     private void BeginSelectingGesture(WpfPoint pos)
     {
+        ResetHoverAnimation();
         _state = OverlayState.Selecting;
         _gesture = GestureMode.Selecting;
         _hoveredAnchor = -1;
@@ -2600,6 +3849,14 @@ public partial class CaptureOverlayWindow : Window
         {
             _hoveredAnchor = HitTestAnchor(_cursorDip);
         }
+        else if (gesture == GestureMode.ShapeResize || gesture == GestureMode.ShapeMove)
+        {
+            // 取消本次图形拖拽，丢弃预览并保持选中态。
+            _shapeDragOriginal = null;
+            _shapeDragPreview = null;
+            _activeShapeHandle = -1;
+            _hoveredAnchor = HitTestAnchor(_cursorDip);
+        }
         else if (gesture == GestureMode.PolygonVertexDrag)
         {
             if (_dragStartPolygonPoints is not null && _activePolygonPoints is not null &&
@@ -2636,6 +3893,7 @@ public partial class CaptureOverlayWindow : Window
         _gesture = GestureMode.None;
         _activeAnchor = -1;
         _hoveredAnchor = -1;
+        ResetShapeEditingState();
         ReleasePointerCaptureSafe();
 
         if (_engine.ActiveDraft is not null || _engine.Items.Count > 0 || _engine.CanUndo || _engine.CanRedo)
@@ -2645,6 +3903,7 @@ public partial class CaptureOverlayWindow : Window
         _hasSelection = true;
         _hasHoverPreview = false;
         _lastSnapValid = false;
+        ResetHoverAnimation();
         _state = OverlayState.Selected;
         _activeTool = AnnotationToolKind.None;
         RootGrid.Cursor = WpfCursors.Arrow;
@@ -2667,8 +3926,10 @@ public partial class CaptureOverlayWindow : Window
         _selection = default;
         _hasHoverPreview = false;
         _lastSnapValid = false;
+        ResetHoverAnimation();
         _activeAnchor = -1;
         _hoveredAnchor = -1;
+        ResetShapeEditingState();
         RootGrid.Cursor = WpfCursors.Cross;
         if (_engine.ActiveDraft is not null)
             _engine.CancelDraft();
@@ -2686,6 +3947,7 @@ public partial class CaptureOverlayWindow : Window
         _gesture = GestureMode.None;
         _activeAnchor = -1;
         _hoveredAnchor = -1;
+        ResetShapeEditingState();
         ReleasePointerCaptureSafe();
 
         _state = OverlayState.Hovering;
@@ -2694,6 +3956,7 @@ public partial class CaptureOverlayWindow : Window
         _selection = default;
         _hasHoverPreview = false;
         _lastSnapValid = false;
+        ResetHoverAnimation();
 
         if (_engine.ActiveDraft is not null)
             _engine.CancelDraft();
@@ -2718,6 +3981,7 @@ public partial class CaptureOverlayWindow : Window
         _activeTool = AnnotationToolKind.None;
         _hoveredAnchor = -1;
         _activeAnchor = -1;
+        ResetShapeEditingState();
         _state = _hasSelection ? OverlayState.Selected : OverlayState.Hovering;
         UpdateToolbarStates();
         RebuildOptions();
@@ -2757,9 +4021,11 @@ public partial class CaptureOverlayWindow : Window
             _state = OverlayState.Drawing;
         }
 
+        ResetHoverAnimation();
         _gesture = GestureMode.None;
         _hoveredAnchor = -1;
         _activeAnchor = -1;
+        ResetShapeEditingState();
         UpdateToolbarStates();
         RebuildOptions();
         UpdateCursorForState();
@@ -3146,6 +4412,7 @@ public partial class CaptureOverlayWindow : Window
         if (_engine.ActiveDraft is not null)
             _engine.CancelDraft();
         SyncTextStyleFromExisting(existing);
+        ResetHoverAnimation();
         _activeTool = AnnotationToolKind.Text;
         _state = OverlayState.Drawing;
         _gesture = GestureMode.None;
@@ -3731,6 +4998,15 @@ public partial class CaptureOverlayWindow : Window
     {
         if (_closed || e.Delta == 0)
             return;
+        // 悬停矩形工具下滚轮切换捕捉层级：向上靠近整窗/显示器，向下下钻到更细子元素。
+        if (!IsPinEditMode && !_hasSelection && _state == OverlayState.Hovering &&
+            _shapeMode == SelectionShapeMode.Rectangle && _gesture == GestureMode.None &&
+            !_pointerOverChrome && _hoverHierarchy.Count > 1)
+        {
+            StepHoverHierarchy(e.Delta > 0 ? 1 : -1, wrap: false);
+            e.Handled = true;
+            return;
+        }
         if (!_isEditingText && _activeTool != AnnotationToolKind.Text)
             return;
         bool ctrl = (Keyboard.Modifiers & WpfModifierKeys.Control) == WpfModifierKeys.Control;
@@ -4172,6 +5448,16 @@ public partial class CaptureOverlayWindow : Window
             return;
         }
 
+        // 悬停矩形工具下 Tab / Shift+Tab 循环切换捕捉层级（由细到粗或反向），仅在存在多级层级时接管。
+        if (!IsPinEditMode && !_hasSelection && !ctrl && !alt &&
+            _state == OverlayState.Hovering && _shapeMode == SelectionShapeMode.Rectangle &&
+            _gesture == GestureMode.None && key == Key.Tab && _hoverHierarchy.Count > 1)
+        {
+            e.Handled = true;
+            StepHoverHierarchy(shift ? -1 : 1, wrap: true);
+            return;
+        }
+
         // 多边形草稿态键盘：Esc 清空草稿重新落点；Enter 尝试闭合；Backspace / Ctrl+Z 回退上一顶点。
         if (!IsPinEditMode && !_hasSelection && _state == OverlayState.Hovering &&
             _shapeMode == SelectionShapeMode.Polygon && _polygonDraftPoints.Count > 0)
@@ -4204,6 +5490,18 @@ public partial class CaptureOverlayWindow : Window
             if (_fontSizePopupOpen)
             {
                 SetFontSizePopupOpen(false);
+                return;
+            }
+            if (_gesture == GestureMode.ShapeResize || _gesture == GestureMode.ShapeMove)
+            {
+                // 先取消本次图形拖拽（还原预览）并保持选中。
+                CancelShapeDragGesture();
+                return;
+            }
+            if (_selectedShapeId.HasValue)
+            {
+                // 先取消选中图形，再按一次 Esc 才退出截图。
+                ClearSelectedShape();
                 return;
             }
             ExitCancelled();
@@ -4270,6 +5568,26 @@ public partial class CaptureOverlayWindow : Window
         }
         if (alt)
             return;
+
+        if ((key == Key.Delete || key == Key.Back) && !ctrl && !alt && _selectedShapeId.HasValue &&
+            _gesture == GestureMode.None)
+        {
+            e.Handled = true;
+            if (DeleteSelectedShape())
+                return;
+        }
+
+        // 选中图形时方向键平移图形（1px，Shift 10px），不挪动整个截图选区。
+        if (_selectedShapeId.HasValue && _gesture == GestureMode.None &&
+            (key == Key.Left || key == Key.Right || key == Key.Up || key == Key.Down))
+        {
+            e.Handled = true;
+            double step = shift ? 10.0 : 1.0;
+            double dx = key == Key.Left ? -step : (key == Key.Right ? step : 0.0);
+            double dy = key == Key.Up ? -step : (key == Key.Down ? step : 0.0);
+            NudgeSelectedShape(dx, dy);
+            return;
+        }
 
         // 形状模式快捷键：仅普通截图、非文字输入、尚未确立选区的空闲草稿阶段响应，避免与标注工具键冲突。
         if (!IsPinEditMode && !_hasSelection && !ctrl && !alt && !shift && _state == OverlayState.Hovering &&
@@ -4618,7 +5936,8 @@ public partial class CaptureOverlayWindow : Window
             captureService,
             windowDetector,
             exportService,
-            settings);
+            settings,
+            isPinEditMode: true);
         window.InitializePinEditMode(pinImageBoundsInDesktop, cleanPinBaseImage, existingLocalAnnotations);
         return window;
     }
@@ -4628,6 +5947,8 @@ public partial class CaptureOverlayWindow : Window
         BitmapSource cleanPinBaseImage,
         IReadOnlyList<AnnotationItem> existingLocalAnnotations)
     {
+        DetachUIElementSession();
+        ResetHoverAnimation();
         _pinEditBounds = pinImageBoundsInDesktop;
         _pinCleanBaseImage = cleanPinBaseImage;
         _selection = pinImageBoundsInDesktop;
@@ -5189,7 +6510,9 @@ public partial class CaptureOverlayWindow : Window
             PlaceElement(ToolbarCard, bx, by);
             _toolbarRect = new WpfRect(bx, by, bar.Width, bar.Height);
 
-            showOptions = _activeTool != AnnotationToolKind.None && OptionsPanel.Children.Count > 0;
+            showOptions = (_activeTool != AnnotationToolKind.None ||
+                           (_selectedShapeId.HasValue && _state == OverlayState.Selected)) &&
+                          OptionsPanel.Children.Count > 0;
             if (showOptions)
             {
                 OptionsCard.Visibility = Visibility.Visible;
@@ -5299,7 +6622,7 @@ public partial class CaptureOverlayWindow : Window
             SizeCapsule.Visibility = Visibility.Collapsed;
         }
 
-        // 形状切换胶囊：仅普通截图、尚未确立选区的空闲/草稿阶段显示，居于当前显示器顶部居中（距顶 16 DIP），
+        // 形状切换胶囊：仅普通截图、尚未确立选区的空闲/草稿阶段显示，居于当前显示器底部居中（距底 28 DIP），
         // 选区确立后立即收起，避免遮挡标注；重新选择区域（回到 Hovering）时自动恢复。
         bool showShapeModeCapsule = !IsPinEditMode && !_hasSelection && _state == OverlayState.Hovering;
         if (showShapeModeCapsule)
@@ -5313,16 +6636,22 @@ public partial class CaptureOverlayWindow : Window
                 selectionMonitor.Left + shapeEdge,
                 selectionMonitor.Right - shapeCapsule.Width - shapeEdge);
             double sy = ClampD(
-                selectionMonitor.Top + 16.0,
+                selectionMonitor.Bottom - 28.0 - shapeCapsule.Height,
                 selectionMonitor.Top + shapeEdge,
                 selectionMonitor.Bottom - shapeCapsule.Height - shapeEdge);
             PlaceElement(ShapeModeCapsule, sx, sy);
             _shapeCapsuleRect = new WpfRect(sx, sy, shapeCapsule.Width, shapeCapsule.Height);
+            UpdateShapeModeIndicator(animate: false);
         }
         else
         {
             ShapeModeCapsule.Visibility = Visibility.Collapsed;
             _shapeCapsuleRect = WpfRect.Empty;
+            _shapeIndicatorReady = false;
+            _shapeIndicatorTargetValid = false;
+            ShapeModeActiveIndicator.Visibility = Visibility.Collapsed;
+            ClearShapeModeButtonBackgrounds();
+            StopShapeIndicatorAnimations();
         }
 
         // 卡片位置随选区/状态变化后，先刷新是否悬停在工具条上，再刷新文字悬停提示、字号胶囊与放大镜。
@@ -5452,14 +6781,19 @@ public partial class CaptureOverlayWindow : Window
 
         IReadOnlyList<AnnotationItem> items = _engine.Items;
         Guid? editingId = _editingExistingTextId;
+        ShapeAnnotation? dragPreviewShape = _shapeDragPreview;
         IReadOnlyList<AnnotationItem> visibleItems = items;
-        if (editingId.HasValue && items.Count > 0)
+        if ((editingId.HasValue || dragPreviewShape is not null) && items.Count > 0)
         {
             // 重编已有文字：正在编辑的旧条目由 InlineTextBox 承载，不重复绘制，避免下方出现重影。
+            // 拖拽调整几何图形：被拖拽条目的旧坐标不绘制，统一由下方预览副本零重影接管。
             var filtered = new List<AnnotationItem>(items.Count);
             for (int i = 0; i < items.Count; i++)
             {
-                if (items[i].Id != editingId.Value)
+                if (editingId.HasValue && items[i].Id == editingId.Value)
+                    continue;
+                if (dragPreviewShape is not null && items[i].Id == dragPreviewShape.Id)
+                    continue;
                     filtered.Add(items[i]);
             }
             visibleItems = filtered;
@@ -5481,6 +6815,19 @@ public partial class CaptureOverlayWindow : Window
                 _scaleY,
                 0,
                 0);
+
+            if (dragPreviewShape is not null)
+            {
+                AnnotationRenderer.RenderAnnotations(
+                    dc,
+                    new AnnotationItem[] { dragPreviewShape },
+                    null,
+                    _desktop,
+                    _scaleX,
+                    _scaleY,
+                    0,
+                    0);
+            }
 
             // 可重编提示：已提交文字在悬停时绘制淡蓝色虚线框（与 HitTestText 的 6px 命中扩展一致）。
             if (_hoveredTextId.HasValue && !_isEditingText)
@@ -5517,6 +6864,13 @@ public partial class CaptureOverlayWindow : Window
             case OverlayState.Hovering:
                 if (!_hasHoverPreview)
                     return null;
+                if (_hasAnimatedHoverRect)
+                {
+                    WpfRect animated = _animatedHoverDipRect;
+                    if (animated.Width <= 0 || animated.Height <= 0)
+                        return null;
+                    return animated;
+                }
                 rect = _hoverImageRect;
                 break;
             case OverlayState.Selecting:
@@ -5572,6 +6926,7 @@ public partial class CaptureOverlayWindow : Window
                     }
                 }
             }
+            RenderShapeEditingChrome(dc);
             return;
         }
 
@@ -5623,6 +6978,8 @@ public partial class CaptureOverlayWindow : Window
         if (previewStage)
             dc.DrawRectangle(null, HoverGlowPen, r);
         dc.DrawRectangle(null, AccentPen, r);
+
+        RenderShapeEditingChrome(dc);
 
         bool drawAnchors = _hasSelection &&
                            _state == OverlayState.Selected &&
@@ -5839,6 +7196,11 @@ public partial class CaptureOverlayWindow : Window
         SetThemeBrush("ContextMenuShortcutBrush", isDarkTheme ? WpfColor.FromArgb(0x99, 0xFF, 0xFF, 0xFF) : WpfColor.FromArgb(0x99, 0x1F, 0x23, 0x29));
         SetThemeBrush("ContextMenuDisabledBrush", isDarkTheme ? WpfColor.FromArgb(0x66, 0xFF, 0xFF, 0xFF) : WpfColor.FromArgb(0x66, 0x1F, 0x23, 0x29));
         SetThemeBrush("ContextMenuSeparatorBrush", isDarkTheme ? WpfColor.FromArgb(0x2E, 0xFF, 0xFF, 0xFF) : WpfColor.FromArgb(0x22, 0x00, 0x00, 0x00));
+        SetThemeBrush("ShapeCapsuleBackgroundBrush", isDarkTheme ? WpfColor.FromArgb(0xF0, 0x1D, 0x22, 0x29) : WpfColor.FromArgb(0xFA, 0xFF, 0xFF, 0xFF));
+        SetThemeBrush("ShapeCapsuleBorderBrush", isDarkTheme ? WpfColor.FromArgb(0x2E, 0xFF, 0xFF, 0xFF) : WpfColor.FromArgb(0x22, 0x1F, 0x23, 0x29));
+        SetThemeBrush("ShapeKeycapBackgroundBrush", isDarkTheme ? WpfColor.FromArgb(0x1A, 0xFF, 0xFF, 0xFF) : WpfColor.FromArgb(0x0F, 0x1F, 0x23, 0x29));
+        SetThemeBrush("ShapeKeycapBorderBrush", isDarkTheme ? WpfColor.FromArgb(0x2E, 0xFF, 0xFF, 0xFF) : WpfColor.FromArgb(0x26, 0x1F, 0x23, 0x29));
+        SetThemeBrush("ShapeKeycapForegroundBrush", isDarkTheme ? WpfColor.FromArgb(0xB8, 0xFF, 0xFF, 0xFF) : WpfColor.FromArgb(0xA6, 0x1F, 0x23, 0x29));
 
         WpfColor lightShadow = WpfColor.FromRgb(0x1F, 0x23, 0x29);
         SizeCapsule.Effect = CreateThemeShadow(10, 2, 0.32, 0.18, isDarkTheme, lightShadow);
@@ -5847,7 +7209,7 @@ public partial class CaptureOverlayWindow : Window
         OptionsCard.Effect = CreateThemeShadow(14, 3, 0.42, 0.20, isDarkTheme, lightShadow);
         FontSizePopupCard.Effect = CreateThemeShadow(18, 4, 0.55, 0.24, isDarkTheme, lightShadow);
         TextEditSizeCapsule.Effect = CreateThemeShadow(10, 2, 0.32, 0.18, isDarkTheme, lightShadow);
-        ShapeModeCapsule.Effect = CreateThemeShadow(10, 2, 0.32, 0.18, isDarkTheme, lightShadow);
+        ShapeModeCapsule.Effect = CreateThemeShadow(14, 3, 0.38, 0.20, isDarkTheme, lightShadow);
 
         if (_layersReady)
         {

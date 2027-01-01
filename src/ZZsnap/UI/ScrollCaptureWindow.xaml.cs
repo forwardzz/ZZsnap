@@ -120,6 +120,7 @@ public partial class ScrollCaptureWindow : Window
         _options = options;
 
         InitializeComponent();
+        AppIconProvider.TryApplyWindowIcon(this);
         ApplyTheme(isDarkTheme);
         UpdateMetrics(null);
         UpdateCaptureButtons(ScrollCaptureState.Idle);

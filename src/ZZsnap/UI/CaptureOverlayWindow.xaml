@@ -63,6 +63,11 @@
         <SolidColorBrush x:Key="ContextMenuShortcutBrush" Color="#99FFFFFF" />
         <SolidColorBrush x:Key="ContextMenuDisabledBrush" Color="#66FFFFFF" />
         <SolidColorBrush x:Key="ContextMenuSeparatorBrush" Color="#2EFFFFFF" />
+        <SolidColorBrush x:Key="ShapeCapsuleBackgroundBrush" Color="#F01D2229" />
+        <SolidColorBrush x:Key="ShapeCapsuleBorderBrush" Color="#2EFFFFFF" />
+        <SolidColorBrush x:Key="ShapeKeycapBackgroundBrush" Color="#1AFFFFFF" />
+        <SolidColorBrush x:Key="ShapeKeycapBorderBrush" Color="#2EFFFFFF" />
+        <SolidColorBrush x:Key="ShapeKeycapForegroundBrush" Color="#B8FFFFFF" />
         <!-- 主题化 ToolTip：颜色由 CreateDarkToolTip 按当前主题显式注入，TemplateBinding 保证跨 Popup 仍然生效 -->
         <Style TargetType="{x:Type ToolTip}">
             <Setter Property="Foreground" Value="#FFF5F6F7" />
@@ -154,16 +159,61 @@
         </Style>
 
 
-        <!-- 形状模式切换按钮：紧凑胶囊，Tag=Active 品牌蓝；颜色随主题 DynamicResource 刷新 -->
+        <!-- 形状模式切换按钮：精工分段条，选中蓝底由底层滑动指示器承载；Tag=Active 仅切换前景与微键帽配色 -->
+        <Style x:Key="ShapeModeIconStyle" TargetType="{x:Type Path}">
+            <Setter Property="Width" Value="14" />
+            <Setter Property="Height" Value="14" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Stroke" Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type Button}}}" />
+            <Setter Property="StrokeThickness" Value="1.5" />
+            <Setter Property="StrokeStartLineCap" Value="Round" />
+            <Setter Property="StrokeEndLineCap" Value="Round" />
+            <Setter Property="StrokeLineJoin" Value="Round" />
+            <Setter Property="Fill" Value="Transparent" />
+            <Setter Property="Stretch" Value="None" />
+            <Setter Property="SnapsToDevicePixels" Value="True" />
+        </Style>
+
+        <Style x:Key="ShapeKeycapBorderStyle" TargetType="{x:Type Border}">
+            <Setter Property="MinWidth" Value="18" />
+            <Setter Property="Height" Value="18" />
+            <Setter Property="Padding" Value="4,0" />
+            <Setter Property="CornerRadius" Value="4" />
+            <Setter Property="Background" Value="{DynamicResource ShapeKeycapBackgroundBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource ShapeKeycapBorderBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="SnapsToDevicePixels" Value="True" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType={x:Type Button}}}" Value="Active">
+                    <Setter Property="Background" Value="#33FFFFFF" />
+                    <Setter Property="BorderBrush" Value="#33FFFFFF" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+
+        <Style x:Key="ShapeKeycapTextStyle" TargetType="{x:Type TextBlock}">
+            <Setter Property="Foreground" Value="{DynamicResource ShapeKeycapForegroundBrush}" />
+            <Setter Property="FontSize" Value="10" />
+            <Setter Property="FontFamily" Value="Consolas, Segoe UI" />
+            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType={x:Type Button}}}" Value="Active">
+                    <Setter Property="Foreground" Value="#FFFFFFFF" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+
         <Style x:Key="ShapeModeButtonStyle" TargetType="{x:Type Button}">
-            <Setter Property="Height" Value="26" />
-            <Setter Property="Padding" Value="10,0" />
-            <Setter Property="Margin" Value="0" />
+            <Setter Property="Height" Value="34" />
+            <Setter Property="Padding" Value="13,0" />
+            <Setter Property="Margin" Value="2,0" />
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="Foreground" Value="{DynamicResource ToolForegroundBrush}" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="FontFamily" Value="Segoe UI, Microsoft YaHei UI" />
-            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="FontSize" Value="12.5" />
             <Setter Property="Focusable" Value="False" />
             <Setter Property="FocusVisualStyle" Value="{x:Null}" />
             <Setter Property="Cursor" Value="Hand" />
@@ -174,13 +224,15 @@
                     <ControlTemplate TargetType="{x:Type Button}">
                         <Border x:Name="Bg"
                                 Background="{TemplateBinding Background}"
-                                CornerRadius="12"
+                                Padding="{TemplateBinding Padding}"
+                                CornerRadius="9"
                                 SnapsToDevicePixels="True">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <ContentPresenter HorizontalAlignment="Center"
+                                              VerticalAlignment="Center"
+                                              RecognizesAccessKey="False" />
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="Tag" Value="Active">
-                                <Setter TargetName="Bg" Property="Background" Value="{DynamicResource AccentBrush}" />
                                 <Setter Property="Foreground" Value="#FFFFFFFF" />
                             </Trigger>
                             <MultiTrigger>
@@ -189,13 +241,6 @@
                                     <Condition Property="Tag" Value="Normal" />
                                 </MultiTrigger.Conditions>
                                 <Setter TargetName="Bg" Property="Background" Value="{DynamicResource ToolHoverBrush}" />
-                            </MultiTrigger>
-                            <MultiTrigger>
-                                <MultiTrigger.Conditions>
-                                    <Condition Property="IsMouseOver" Value="True" />
-                                    <Condition Property="Tag" Value="Active" />
-                                </MultiTrigger.Conditions>
-                                <Setter TargetName="Bg" Property="Background" Value="{DynamicResource AccentHoverBrush}" />
                             </MultiTrigger>
                             <Trigger Property="IsPressed" Value="True">
                                 <Setter Property="Opacity" Value="0.72" />
@@ -1091,36 +1136,85 @@
                            FontFamily="Segoe UI, Microsoft YaHei UI" />
             </Border>
 
-            <!-- P2 自由选区形状切换胶囊：仅普通截图未确立选区时显示，顶部居中；确立后隐藏以免干扰标注 -->
+            <!-- P2 自由选区形状切换胶囊：仅普通截图未确立选区时显示，底部居中；确立后隐藏以免干扰标注 -->
             <Border x:Name="ShapeModeCapsule"
                     Visibility="Collapsed"
-                    Background="{DynamicResource CardBackgroundBrush}"
-                    BorderBrush="{DynamicResource CardBorderBrush}"
+                    Background="{DynamicResource ShapeCapsuleBackgroundBrush}"
+                    BorderBrush="{DynamicResource ShapeCapsuleBorderBrush}"
                     BorderThickness="1"
-                    CornerRadius="15"
-                    Padding="4,2"
+                    CornerRadius="13"
+                    Padding="5"
                     Cursor="Arrow"
                     SnapsToDevicePixels="True">
                 <Border.Effect>
-                    <DropShadowEffect BlurRadius="10" ShadowDepth="2" Direction="270" Opacity="0.32" Color="#000000" />
+                    <DropShadowEffect BlurRadius="12" ShadowDepth="2" Direction="270" Opacity="0.34" Color="#000000" />
                 </Border.Effect>
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button x:Name="ShapeRectangleButton"
-                            Style="{StaticResource ShapeModeButtonStyle}"
-                            Content="矩形 (R)"
-                            AutomationProperties.Name="矩形 (R)"
-                            Click="OnShapeModeButtonClick" />
-                    <Button x:Name="ShapePolygonButton"
-                            Style="{StaticResource ShapeModeButtonStyle}"
-                            Content="多边形 (P)"
-                            AutomationProperties.Name="多边形 (P)"
-                            Click="OnShapeModeButtonClick" />
-                    <Button x:Name="ShapeFreeformButton"
-                            Style="{StaticResource ShapeModeButtonStyle}"
-                            Content="套索 (F)"
-                            AutomationProperties.Name="套索 (F)"
-                            Click="OnShapeModeButtonClick" />
-                </StackPanel>
+                <Grid x:Name="ShapeModeCapsuleGrid">
+                    <Border x:Name="ShapeModeActiveIndicator"
+                            HorizontalAlignment="Left"
+                            VerticalAlignment="Stretch"
+                            CornerRadius="9"
+                            Background="{DynamicResource AccentBrush}"
+                            IsHitTestVisible="False"
+                            Visibility="Collapsed">
+                        <Border.RenderTransform>
+                            <TranslateTransform x:Name="ShapeModeIndicatorTransform" />
+                        </Border.RenderTransform>
+                    </Border>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button x:Name="ShapeRectangleButton"
+                                Style="{StaticResource ShapeModeButtonStyle}"
+                                AutomationProperties.Name="矩形 (R)"
+                                Click="OnShapeModeButtonClick">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Path Style="{StaticResource ShapeModeIconStyle}"
+                                      Data="M 2.5,5 V 4.2 C 2.5,3.25 3.25,2.5 4.2,2.5 H 5 M 9,2.5 H 9.8 C 10.75,2.5 11.5,3.25 11.5,4.2 V 5 M 11.5,9 V 9.8 C 11.5,10.75 10.75,11.5 9.8,11.5 H 9 M 5,11.5 H 4.2 C 3.25,11.5 2.5,10.75 2.5,9.8 V 9" />
+                                <TextBlock Text="矩形"
+                                           FontSize="12.5"
+                                           FontWeight="Medium"
+                                           Margin="7,0,7,0"
+                                           VerticalAlignment="Center" />
+                                <Border Style="{StaticResource ShapeKeycapBorderStyle}">
+                                    <TextBlock Text="R" Style="{StaticResource ShapeKeycapTextStyle}" />
+                                </Border>
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="ShapePolygonButton"
+                                Style="{StaticResource ShapeModeButtonStyle}"
+                                AutomationProperties.Name="多边形 (P)"
+                                Click="OnShapeModeButtonClick">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Path Style="{StaticResource ShapeModeIconStyle}"
+                                      Data="M 7,2.2 L 11.6,5.4 L 9.8,11.1 H 4.2 L 2.4,5.4 Z" />
+                                <TextBlock Text="多边形"
+                                           FontSize="12.5"
+                                           FontWeight="Medium"
+                                           Margin="7,0,7,0"
+                                           VerticalAlignment="Center" />
+                                <Border Style="{StaticResource ShapeKeycapBorderStyle}">
+                                    <TextBlock Text="P" Style="{StaticResource ShapeKeycapTextStyle}" />
+                                </Border>
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="ShapeFreeformButton"
+                                Style="{StaticResource ShapeModeButtonStyle}"
+                                AutomationProperties.Name="套索 (F)"
+                                Click="OnShapeModeButtonClick">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Path Style="{StaticResource ShapeModeIconStyle}"
+                                      Data="M 7.2,3.1 C 4.3,3.1 2.2,4.5 2.2,6.3 C 2.2,8.1 4.3,9.5 7.2,9.5 C 10.1,9.5 12.2,8.1 12.2,6.3 C 12.2,4.5 10.1,3.1 7.2,3.1 Z M 9.6,8.9 C 10.4,10.1 9.8,11.3 8.3,11.7" />
+                                <TextBlock Text="套索"
+                                           FontSize="12.5"
+                                           FontWeight="Medium"
+                                           Margin="7,0,7,0"
+                                           VerticalAlignment="Center" />
+                                <Border Style="{StaticResource ShapeKeycapBorderStyle}">
+                                    <TextBlock Text="F" Style="{StaticResource ShapeKeycapTextStyle}" />
+                                </Border>
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
+                </Grid>
             </Border>
         </Canvas>
     </Grid>

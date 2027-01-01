@@ -96,3 +96,23 @@ public sealed class CapturedDesktop
     public PhysicalRect ImageToVirtualRect(PhysicalRect imageRect) =>
         imageRect.Translate(VirtualBounds.X, VirtualBounds.Y);
 }
+
+/// <summary>层级链中就绪元素的粒度类型，由细到粗排列。</summary>
+public enum SnapElementKind
+{
+    Element,
+    Container,
+    ChildWindow,
+    Window,
+    Monitor,
+    VirtualDesktop
+}
+
+/// <summary>捕捉层级链中的单个候选元素。</summary>
+public sealed record SnapElementCandidate(
+    PhysicalRect PhysicalBounds,
+    IntPtr OwnerWindowHandle,
+    SnapElementKind Kind,
+    int Depth,
+    string Name = "",
+    string ControlType = "");

@@ -301,6 +301,384 @@ public static class AnnotationRenderer
         return null;
     }
 
+    // =====================================================================
+    // 几何标注（矩形 / 椭圆 / 箭头）二次编辑：命中测试、控制手柄与几何变换
+    // 所有坐标均为 Image Pixel Space，与 HitTestText 保持一致。
+    // =====================================================================
+
+    private const double ShapeMinimumExtentPx = 2.0;
+    private const double ArrowMinimumLengthPx = 4.0;
+
+    private static bool IsEditableShape(ShapeAnnotation shape) =>
+        shape.ShapeKind is AnnotationToolKind.Rectangle or AnnotationToolKind.Ellipse or AnnotationToolKind.Arrow;
+
+    private static (double Left, double Top, double Right, double Bottom) GetNormalizedShapeBounds(ShapeAnnotation shape) =>
+        (Math.Min(shape.StartX, shape.EndX), Math.Min(shape.StartY, shape.EndY),
+         Math.Max(shape.StartX, shape.EndX), Math.Max(shape.StartY, shape.EndY));
+
+    private static double DistancePointToSegment(Point p, Point a, Point b)
+    {
+        double dx = b.X - a.X;
+        double dy = b.Y - a.Y;
+        double lenSq = dx * dx + dy * dy;
+        if (!IsFinite(lenSq) || lenSq <= 1e-12)
+            return Math.Sqrt((p.X - a.X) * (p.X - a.X) + (p.Y - a.Y) * (p.Y - a.Y));
+        double t = Math.Clamp(((p.X - a.X) * dx + (p.Y - a.Y) * dy) / lenSq, 0.0, 1.0);
+        double cx = a.X + dx * t;
+        double cy = a.Y + dy * t;
+        return Math.Sqrt((p.X - cx) * (p.X - cx) + (p.Y - cy) * (p.Y - cy));
+    }
+
+    private static double EffectiveShapeTolerance(ShapeAnnotation shape, double hitTolerancePx)
+    {
+        double baseTol = IsFinite(hitTolerancePx) && hitTolerancePx > 0 ? hitTolerancePx : 0.0;
+        double thickness = IsFinite(shape.StrokeThickness) ? Math.Max(0.0, shape.StrokeThickness) : 0.0;
+        return Math.Max(baseTol, thickness * 0.5 + 5.0);
+    }
+
+    /// <summary>
+    /// 按绘制顺序逆序命中几何标注：仅命中边框线条 / 轮廓附近（内部空白不吞点击）；箭头额外覆盖尖端翼片区。
+    /// </summary>
+    public static ShapeAnnotation? HitTestShape(IReadOnlyList<AnnotationItem> items, Point imagePoint, double hitTolerancePx = 8.0)
+    {
+        if (items is null || !IsFinite(imagePoint.X) || !IsFinite(imagePoint.Y))
+            return null;
+        for (int i = items.Count - 1; i >= 0; i--)
+        {
+            if (items[i] is not ShapeAnnotation shape || !IsEditableShape(shape))
+                continue;
+            if (HitTestShapeGeometry(shape, imagePoint, hitTolerancePx))
+                return shape;
+        }
+        return null;
+    }
+
+    private static bool HitTestShapeGeometry(ShapeAnnotation shape, Point p, double hitTolerancePx)
+    {
+        double tol = EffectiveShapeTolerance(shape, hitTolerancePx);
+        if (!IsFinite(tol))
+            return false;
+        switch (shape.ShapeKind)
+        {
+            case AnnotationToolKind.Rectangle:
+            {
+                var (left, top, right, bottom) = GetNormalizedShapeBounds(shape);
+                bool insideOuter = p.X >= left - tol && p.X <= right + tol && p.Y >= top - tol && p.Y <= bottom + tol;
+                if (!insideOuter)
+                    return false;
+                if (right - left <= tol * 2.0 || bottom - top <= tol * 2.0)
+                    return true;
+                bool insideInner = p.X > left + tol && p.X < right - tol && p.Y > top + tol && p.Y < bottom - tol;
+                return !insideInner;
+            }
+            case AnnotationToolKind.Ellipse:
+            {
+                var (left, top, right, bottom) = GetNormalizedShapeBounds(shape);
+                double rx = (right - left) / 2.0;
+                double ry = (bottom - top) / 2.0;
+                double cx = (left + right) / 2.0;
+                double cy = (top + bottom) / 2.0;
+                double dx = p.X - cx;
+                double dy = p.Y - cy;
+                double outerX = rx + tol;
+                double outerY = ry + tol;
+                if (outerX <= 0 || outerY <= 0)
+                    return false;
+                double outer = (dx * dx) / (outerX * outerX) + (dy * dy) / (outerY * outerY);
+                if (rx <= tol || ry <= tol)
+                    return outer <= 1.0;
+                double innerX = rx - tol;
+                double innerY = ry - tol;
+                double inner = (dx * dx) / (innerX * innerX) + (dy * dy) / (innerY * innerY);
+                return outer <= 1.0 && inner >= 1.0;
+            }
+            case AnnotationToolKind.Arrow:
+            {
+                Point a = new(shape.StartX, shape.StartY);
+                Point b = new(shape.EndX, shape.EndY);
+                double dist = DistancePointToSegment(p, a, b);
+                if (dist <= tol)
+                    return true;
+                double thickness = IsFinite(shape.StrokeThickness) ? Math.Max(0.0, shape.StrokeThickness) : 0.0;
+                double headZone = Math.Max(12.0, thickness * 8.2) + tol;
+                double endDx = p.X - b.X;
+                double endDy = p.Y - b.Y;
+                double endDist = Math.Sqrt(endDx * endDx + endDy * endDy);
+                return endDist <= headZone && dist <= tol + Math.Max(4.0, thickness);
+            }
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// 返回几何标注的控制手柄图像像素坐标：矩形/椭圆为顺时针 8 个手柄（NW,N,NE,E,SE,S,SW,W）；箭头为起点/终点 2 个端点。
+    /// </summary>
+    public static Point[] GetShapeHandleImagePoints(ShapeAnnotation shape)
+    {
+        ArgumentNullException.ThrowIfNull(shape);
+        switch (shape.ShapeKind)
+        {
+            case AnnotationToolKind.Rectangle:
+            case AnnotationToolKind.Ellipse:
+            {
+                var (left, top, right, bottom) = GetNormalizedShapeBounds(shape);
+                double midX = (left + right) / 2.0;
+                double midY = (top + bottom) / 2.0;
+                return new[]
+                {
+                    new Point(left, top),
+                    new Point(midX, top),
+                    new Point(right, top),
+                    new Point(right, midY),
+                    new Point(right, bottom),
+                    new Point(midX, bottom),
+                    new Point(left, bottom),
+                    new Point(left, midY)
+                };
+            }
+            case AnnotationToolKind.Arrow:
+                return new[] { new Point(shape.StartX, shape.StartY), new Point(shape.EndX, shape.EndY) };
+            default:
+                return Array.Empty<Point>();
+        }
+    }
+
+    /// <summary>在手柄命中半径内返回距离最近的手柄索引；未命中返回 -1。</summary>
+    public static int HitTestShapeHandle(ShapeAnnotation shape, Point imagePoint, double handleHitRadiusPx = 9.0)
+    {
+        if (shape is null || !IsFinite(imagePoint.X) || !IsFinite(imagePoint.Y))
+            return -1;
+        Point[] handles = GetShapeHandleImagePoints(shape);
+        if (handles.Length == 0)
+            return -1;
+        double radius = IsFinite(handleHitRadiusPx) && handleHitRadiusPx > 0 ? handleHitRadiusPx : 0.0;
+        double radiusSq = radius * radius;
+        double bestDistSq = double.PositiveInfinity;
+        int best = -1;
+        for (int i = 0; i < handles.Length; i++)
+        {
+            double dx = imagePoint.X - handles[i].X;
+            double dy = imagePoint.Y - handles[i].Y;
+            double distSq = dx * dx + dy * dy;
+            if (distSq <= radiusSq && distSq < bestDistSq)
+            {
+                bestDistSq = distSq;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    /// <summary>
+    /// 按手柄索引调整几何标注尺寸，返回保留原 Id / 类型 / 样式的克隆，不修改 original。
+    /// 矩形/椭圆四角在 constrainShift 下以对角为锚点保持正方形/正圆；箭头端点吸附 45° 倍数角。
+    /// </summary>
+    public static ShapeAnnotation ResizeShapeByHandle(ShapeAnnotation original, int handleIndex, Point currentImagePoint, bool constrainShift, PhysicalRect? clampBounds = null)
+    {
+        ArgumentNullException.ThrowIfNull(original);
+        ShapeAnnotation result = original.Clone();
+        if (!IsEditableShape(original) || !IsFinite(currentImagePoint.X) || !IsFinite(currentImagePoint.Y))
+            return result;
+
+        double x = currentImagePoint.X;
+        double y = currentImagePoint.Y;
+        if (clampBounds is PhysicalRect bounds)
+        {
+            x = Math.Clamp(x, bounds.Left, bounds.Right);
+            y = Math.Clamp(y, bounds.Top, bounds.Bottom);
+        }
+
+        if (original.ShapeKind == AnnotationToolKind.Arrow)
+        {
+            if (handleIndex != 0 && handleIndex != 1)
+                return result;
+            Point anchor = handleIndex == 0 ? new Point(original.EndX, original.EndY) : new Point(original.StartX, original.StartY);
+            Point target = new(x, y);
+            if (constrainShift)
+                target = AnnotationGeometryPolicy.ApplyConstraint(AnnotationToolKind.Arrow, anchor, target, true);
+            target = ClampArrowEndpoint(anchor, target, original, handleIndex, clampBounds);
+            if (handleIndex == 0)
+            {
+                result.StartX = target.X;
+                result.StartY = target.Y;
+            }
+            else
+            {
+                result.EndX = target.X;
+                result.EndY = target.Y;
+            }
+            return result;
+        }
+
+        var (left, top, right, bottom) = GetNormalizedShapeBounds(original);
+        bool moveLeft = handleIndex is 0 or 6 or 7;
+        bool moveRight = handleIndex is 2 or 3 or 4;
+        bool moveTop = handleIndex is 0 or 1 or 2;
+        bool moveBottom = handleIndex is 4 or 5 or 6;
+        if (!moveLeft && !moveRight && !moveTop && !moveBottom)
+            return result;
+        bool isCorner = handleIndex is 0 or 2 or 4 or 6;
+
+        double anchorX = moveLeft ? right : left;
+        double anchorY = moveTop ? bottom : top;
+        double targetX = x;
+        double targetY = y;
+        if (constrainShift && isCorner)
+        {
+            Point anchor = new(anchorX, anchorY);
+            Point constrained = AnnotationGeometryPolicy.ApplyConstraint(original.ShapeKind, anchor, new Point(x, y), true);
+            targetX = constrained.X;
+            targetY = constrained.Y;
+            if (clampBounds is PhysicalRect constrainedBounds)
+            {
+                targetX = Math.Clamp(targetX, constrainedBounds.Left, constrainedBounds.Right);
+                targetY = Math.Clamp(targetY, constrainedBounds.Top, constrainedBounds.Bottom);
+            }
+        }
+
+        double newLeft = left, newTop = top, newRight = right, newBottom = bottom;
+        if (moveLeft || moveRight)
+        {
+            var (lo, hi) = FinalizeAxisExtent(anchorX, targetX, ShapeMinimumExtentPx, clampBounds?.Left, clampBounds?.Right);
+            newLeft = lo;
+            newRight = hi;
+        }
+        if (moveTop || moveBottom)
+        {
+            var (lo, hi) = FinalizeAxisExtent(anchorY, targetY, ShapeMinimumExtentPx, clampBounds?.Top, clampBounds?.Bottom);
+            newTop = lo;
+            newBottom = hi;
+        }
+        result.StartX = newLeft;
+        result.StartY = newTop;
+        result.EndX = newRight;
+        result.EndY = newBottom;
+        return result;
+    }
+
+    private static (double Low, double High) FinalizeAxisExtent(double anchor, double dragged, double minExtent, double? lowBound, double? highBound)
+    {
+        if (highBound.HasValue)
+        {
+            anchor = Math.Min(anchor, highBound.Value);
+            dragged = Math.Min(dragged, highBound.Value);
+        }
+        if (lowBound.HasValue)
+        {
+            anchor = Math.Max(anchor, lowBound.Value);
+            dragged = Math.Max(dragged, lowBound.Value);
+        }
+        double lo = Math.Min(anchor, dragged);
+        double hi = Math.Max(anchor, dragged);
+        if (hi - lo < minExtent)
+        {
+            if (dragged >= anchor)
+                hi = lo + minExtent;
+            else
+                lo = hi - minExtent;
+            if (highBound.HasValue && hi > highBound.Value)
+            {
+                double shift = hi - highBound.Value;
+                hi -= shift;
+                lo -= shift;
+            }
+            if (lowBound.HasValue && lo < lowBound.Value)
+            {
+                double shift = lowBound.Value - lo;
+                lo += shift;
+                hi += shift;
+            }
+        }
+        return (lo, hi);
+    }
+
+    private static Point ClampArrowEndpoint(Point anchor, Point target, ShapeAnnotation original, int handleIndex, PhysicalRect? clampBounds)
+    {
+        double tx = target.X;
+        double ty = target.Y;
+        if (clampBounds is PhysicalRect bounds)
+        {
+            tx = Math.Clamp(tx, bounds.Left, bounds.Right);
+            ty = Math.Clamp(ty, bounds.Top, bounds.Bottom);
+        }
+        double dx = tx - anchor.X;
+        double dy = ty - anchor.Y;
+        double len = Math.Sqrt(dx * dx + dy * dy);
+        if (len >= ArrowMinimumLengthPx)
+            return new Point(tx, ty);
+        double ux, uy;
+        if (len > 1e-9)
+        {
+            ux = dx / len;
+            uy = dy / len;
+        }
+        else
+        {
+            double ox = (handleIndex == 0 ? original.StartX : original.EndX) - anchor.X;
+            double oy = (handleIndex == 0 ? original.StartY : original.EndY) - anchor.Y;
+            double olen = Math.Sqrt(ox * ox + oy * oy);
+            if (olen > 1e-9)
+            {
+                ux = ox / olen;
+                uy = oy / olen;
+            }
+            else
+            {
+                ux = 1.0;
+                uy = 0.0;
+            }
+        }
+        double px = anchor.X + ux * ArrowMinimumLengthPx;
+        double py = anchor.Y + uy * ArrowMinimumLengthPx;
+        if (clampBounds is PhysicalRect arrowBounds)
+        {
+            px = Math.Clamp(px, arrowBounds.Left, arrowBounds.Right);
+            py = Math.Clamp(py, arrowBounds.Top, arrowBounds.Bottom);
+            double rdx = px - anchor.X;
+            double rdy = py - anchor.Y;
+            if (Math.Sqrt(rdx * rdx + rdy * rdy) < ArrowMinimumLengthPx)
+            {
+                double fx = anchor.X - ux * ArrowMinimumLengthPx;
+                double fy = anchor.Y - uy * ArrowMinimumLengthPx;
+                if (fx >= arrowBounds.Left && fx <= arrowBounds.Right && fy >= arrowBounds.Top && fy <= arrowBounds.Bottom)
+                {
+                    px = fx;
+                    py = fy;
+                }
+            }
+        }
+        return new Point(px, py);
+    }
+
+    /// <summary>
+    /// 整体平移几何标注：保持宽高 / 长度完全不变；提供 clampBounds 时整体钳制在选区内，不挤压变形。
+    /// </summary>
+    public static ShapeAnnotation MoveShapeByDelta(ShapeAnnotation original, double dx, double dy, PhysicalRect? clampBounds = null)
+    {
+        ArgumentNullException.ThrowIfNull(original);
+        ShapeAnnotation result = original.Clone();
+        if (!IsEditableShape(original) || !IsFinite(dx) || !IsFinite(dy))
+            return result;
+        if (clampBounds is PhysicalRect bounds)
+        {
+            var (left, top, right, bottom) = GetNormalizedShapeBounds(original);
+            if (right - left <= bounds.Width)
+                dx = Math.Clamp(dx, bounds.Left - left, bounds.Right - right);
+            else
+                dx = bounds.Left - left;
+            if (bottom - top <= bounds.Height)
+                dy = Math.Clamp(dy, bounds.Top - top, bounds.Bottom - bottom);
+            else
+                dy = bounds.Top - top;
+        }
+        result.StartX = original.StartX + dx;
+        result.StartY = original.StartY + dy;
+        result.EndX = original.EndX + dx;
+        result.EndY = original.EndY + dy;
+        return result;
+    }
+
     /// <summary>
     /// 将 baseImage 视为单图桌面 (0,0,W,H)，复用 <see cref="RenderFinalBitmap"/> 以 1:1 物理像素合成标注。
     /// 马赛克会直接采样 baseImage 自身像素；无标注时返回独立的冻结 Bgra32 拷贝。
