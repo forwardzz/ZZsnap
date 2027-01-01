@@ -11,7 +11,7 @@
     <AssemblyName>ZZsnap</AssemblyName>
     <RootNamespace>ZZsnap</RootNamespace>
     <ApplicationIcon>Assets\ZZsnap.ico</ApplicationIcon>
-    <Version>1.1.0</Version>
+    <Version>1.2.0</Version>
     <!-- WPF does not invoke WinForms ApplicationConfiguration.Initialize(); app.manifest PerMonitorV2 is authoritative. -->
     <NoWarn>$(NoWarn);WFO0003</NoWarn>
   </PropertyGroup>
