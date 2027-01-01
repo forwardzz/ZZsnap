@@ -155,6 +155,16 @@ internal static partial class Program
         Pump(20);
         if (GetForegroundWindow() == hwnd) return;
 
+        // 独立隐藏桌面中全局前台窗口恒为空（SetForegroundWindow 仅能设桌面内 active window），
+        // 不反复空等前台焦点，也不抢主桌面焦点，直接走合成消息路径。
+        if (string.Equals(Environment.GetEnvironmentVariable("ZZSNAP_SILENT_DESKTOP"), "1", StringComparison.Ordinal)
+            || GetForegroundWindow() == IntPtr.Zero)
+        {
+            ShowWindow(hwnd, 9);
+            Pump(16);
+            return;
+        }
+
         // 只用标准激活 API（不注入全局 Alt 键，避免污染其他窗口的菜单栏状态）。
         // 若系统前台锁拒绝激活，打印诊断后继续——合成消息测试不强制依赖系统前台焦点。
         for (int attempt = 0; attempt < 6; attempt++)
@@ -468,6 +478,12 @@ internal static partial class Program
     private static byte[] CaptureScreenRegion(int x, int y, int width, int height)
     {
         if (width <= 0 || height <= 0) throw new Exception($"invalid capture size {width}x{height}");
+        // 隐藏桌面中全局屏 DC 不可用（CopyFromScreen 抛“句柄无效”）：在进程内按窗口渲染结果取像素。
+        if (string.Equals(Environment.GetEnvironmentVariable("ZZSNAP_SILENT_DESKTOP"), "1", StringComparison.Ordinal)
+            && TryCaptureScreenRegionInProcess(x, y, width, height, out byte[] rendered))
+        {
+            return rendered;
+        }
         using var bmp = new System.Drawing.Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
         using (var g = System.Drawing.Graphics.FromImage(bmp))
         {
@@ -485,6 +501,89 @@ internal static partial class Program
         {
             bmp.UnlockBits(data);
         }
+    }
+
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
+
+    private static bool TryCaptureScreenRegionInProcess(int x, int y, int width, int height, out byte[] pixels)
+    {
+        pixels = Array.Empty<byte>();
+        IntPtr target = IntPtr.Zero;
+        NATIVE_RECT targetRect = default;
+        EnumWindows((h, _) =>
+        {
+            if (!IsWindowVisible(h)) return true;
+            if (!GetWindowRect(h, out NATIVE_RECT r)) return true;
+            if (r.Left > x || r.Top > y || r.Right < x + width || r.Bottom < y + height) return true;
+            int area = (r.Right - r.Left) * (r.Bottom - r.Top);
+            int bestArea = (targetRect.Right - targetRect.Left) * (targetRect.Bottom - targetRect.Top);
+            if (target == IntPtr.Zero || area < bestArea)
+            {
+                target = h;
+                targetRect = r;
+            }
+            return true;
+        }, IntPtr.Zero);
+        if (target == IntPtr.Zero) return false;
+
+        // WPF 窗口（隐藏桌面上无屏幕 DC）：把窗口根视觉树渲染到位图后按屏幕坐标裁剪。
+        System.Windows.Interop.HwndSource? source = System.Windows.Interop.HwndSource.FromHwnd(target);
+        if (source?.RootVisual is Visual root)
+        {
+            int winW = targetRect.Right - targetRect.Left;
+            int winH = targetRect.Bottom - targetRect.Top;
+            int offX = x - targetRect.Left;
+            int offY = y - targetRect.Top;
+            if (winW <= 0 || winH <= 0 || offX < 0 || offY < 0 || offX + width > winW || offY + height > winH) return false;
+            if (root is FrameworkElement fe) fe.UpdateLayout();
+            DpiScale dpi = VisualTreeHelper.GetDpi(root);
+            var rtb = new RenderTargetBitmap(winW, winH, 96.0 * dpi.DpiScaleX, 96.0 * dpi.DpiScaleY, PixelFormats.Pbgra32);
+            rtb.Render(root);
+            pixels = new byte[width * height * 4];
+            rtb.CopyPixels(new Int32Rect(offX, offY, width, height), pixels, width * 4, 0);
+            return true;
+        }
+
+        // WinForms PinWindow（Direct2D 窗口目标无法离屏读回）：用同一渲染器的 GDI+ 同构路径生成当前帧再裁剪。
+        if (System.Windows.Forms.Control.FromHandle(target) is PinWindow pin)
+        {
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            object? renderer = typeof(PinWindow).GetField("_renderer", flags)?.GetValue(pin);
+            if (renderer is null) return false;
+            int winW = targetRect.Right - targetRect.Left;
+            int winH = targetRect.Bottom - targetRect.Top;
+            int offX = x - targetRect.Left;
+            int offY = y - targetRect.Top;
+            if (winW <= 0 || winH <= 0 || offX < 0 || offY < 0 || offX + width > winW || offY + height > winH) return false;
+            MethodInfo? overlayMethod = typeof(PinWindow).GetMethod("BuildOverlayState", flags);
+            MethodInfo? hoverMethod = typeof(PinWindow).GetMethod("BuildHoverBarRenderState", flags);
+            MethodInfo? renderMethod = renderer.GetType().GetMethod("RenderGdiFallback", flags);
+            if (overlayMethod is null || hoverMethod is null || renderMethod is null) return false;
+            object? overlayState = overlayMethod.Invoke(pin, null);
+            object? hoverState = hoverMethod.Invoke(pin, null);
+            double zoom = Convert.ToDouble(typeof(PinWindow).GetField("_currentZoom", flags)?.GetValue(pin) ?? 1.0);
+            object?[] args = { winW, winH, zoom, overlayState!, hoverState!, IntPtr.Zero };
+            if (renderMethod.Invoke(renderer, args) is not bool rendered || !rendered) return false;
+            if (renderer.GetType().GetField("_backBuffer", flags)?.GetValue(renderer) is not System.Drawing.Bitmap full) return false;
+            var data = full.LockBits(new System.Drawing.Rectangle(0, 0, full.Width, full.Height), System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            try
+            {
+                byte[] fullPx = new byte[full.Width * full.Height * 4];
+                for (int row = 0; row < full.Height; row++)
+                    Marshal.Copy(IntPtr.Add(data.Scan0, row * data.Stride), fullPx, row * full.Width * 4, full.Width * 4);
+                pixels = new byte[width * height * 4];
+                for (int row = 0; row < height; row++)
+                    Buffer.BlockCopy(fullPx, ((offY + row) * full.Width + offX) * 4, pixels, row * width * 4, width * 4);
+                return true;
+            }
+            finally
+            {
+                full.UnlockBits(data);
+            }
+        }
+        return false;
     }
 
     private static bool IsStrongRed(byte b, byte g, byte r) => r >= 180 && (int)r - g >= 90 && (int)r - b >= 90;

@@ -26,6 +26,15 @@ namespace ZZsnap.Tests;
 
 internal static partial class Program
 {
+    /// <summary>P1-13 测试专用 App：隔离单实例互斥 / 弹窗 / 托盘 / Shutdown 等真实启动副作用。</summary>
+    private sealed class ReviewGuardApp : App
+    {
+        protected override void OnStartup(StartupEventArgs e)
+        {
+            // 测试隔离：绝不触发单实例互斥、模态弹窗、托盘或 Shutdown。
+        }
+    }
+
     private static TException ReviewAssertThrows<TException>(Action action, string what) where TException : Exception
     {
         try
@@ -1170,7 +1179,7 @@ internal static partial class Program
             Assert(pin.IsVisible, "P1-13 pin must be showable again before App guard checks");
 
             // 3) App 守卫：未启动前不隐藏贴图
-            app = new App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            app = (System.Windows.Application.Current as App) ?? new ReviewGuardApp { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             var appPins = GetField<List<PinWindow>>(app, "_pinWindows");
             appPins.Add(pin);
             ReviewSetField(app, "_captureService", new ScreenCaptureService());
