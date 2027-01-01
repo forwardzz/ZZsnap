@@ -595,18 +595,20 @@ internal static partial class Program
             Console.WriteLine($"  [INFO] Mosaic: slider 12 -> 28 -> BlockSize={mos1.BlockSize} (radius {mos1.BrushRadius}); slider -> 14 -> BlockSize={mos2.BlockSize} (radius {mos2.BrushRadius}) decoupled OK");
 
             // 7) 主题切换：ApplyTheme(false) -> 浅色卡片；恢复深色
-            Assert(overlay.ToolbarCard.Background is SolidColorBrush darkToolbar && darkToolbar.Color == Color.FromArgb(0xEE, 0x1F, 0x23, 0x29), $"dark ToolbarCard background should be #EE1F2329, got {(overlay.ToolbarCard.Background as SolidColorBrush)?.Color}");
+            Color darkOverlaySurface = ThemePalette.Get(true).OverlaySurface;
+            Color lightOverlaySurface = ThemePalette.Get(false).OverlaySurface;
+            Assert(overlay.ToolbarCard.Background is SolidColorBrush darkToolbar && darkToolbar.Color == darkOverlaySurface, $"dark ToolbarCard background should be {darkOverlaySurface}, got {(overlay.ToolbarCard.Background as SolidColorBrush)?.Color}");
             overlay.ApplyTheme(false);
             Pump(150);
             Assert(!overlay.IsDarkThemeActive, "ApplyTheme(false) must set IsDarkThemeActive=false");
-            Assert(overlay.ToolbarCard.Background is SolidColorBrush lightToolbar && lightToolbar.Color == Color.FromArgb(0xF7, 0xFF, 0xFF, 0xFF), $"light ToolbarCard background should become #F7FFFFFF, got {(overlay.ToolbarCard.Background as SolidColorBrush)?.Color}");
-            Assert(overlay.OptionsCard.Background is SolidColorBrush lightOptions && lightOptions.Color == Color.FromArgb(0xF7, 0xFF, 0xFF, 0xFF), $"light OptionsCard background should become #F7FFFFFF, got {(overlay.OptionsCard.Background as SolidColorBrush)?.Color}");
-            Assert(overlay.Resources["CardBackgroundBrush"] is SolidColorBrush lightRes && lightRes.Color == Color.FromArgb(0xF7, 0xFF, 0xFF, 0xFF), "CardBackgroundBrush resource should update to light color");
+            Assert(overlay.ToolbarCard.Background is SolidColorBrush lightToolbar && lightToolbar.Color == lightOverlaySurface, $"light ToolbarCard background should become {lightOverlaySurface}, got {(overlay.ToolbarCard.Background as SolidColorBrush)?.Color}");
+            Assert(overlay.OptionsCard.Background is SolidColorBrush lightOptions && lightOptions.Color == lightOverlaySurface, $"light OptionsCard background should become {lightOverlaySurface}, got {(overlay.OptionsCard.Background as SolidColorBrush)?.Color}");
+            Assert(overlay.Resources["CardBackgroundBrush"] is SolidColorBrush lightRes && lightRes.Color == lightOverlaySurface, "CardBackgroundBrush resource should update to light OverlaySurface color");
             Assert(engine.Items.Count == 6, "theme switch must not drop annotations");
             overlay.ApplyTheme(true);
             Pump(130);
-            Assert(overlay.IsDarkThemeActive && overlay.ToolbarCard.Background is SolidColorBrush darkRestored && darkRestored.Color == Color.FromArgb(0xEE, 0x1F, 0x23, 0x29), "ApplyTheme(true) should restore dark card background");
-            Console.WriteLine("  [INFO] theme: ToolbarCard/OptionsCard #EE1F2329 -> ApplyTheme(false) #F7FFFFFF -> restored #EE1F2329, annotations preserved");
+            Assert(overlay.IsDarkThemeActive && overlay.ToolbarCard.Background is SolidColorBrush darkRestored && darkRestored.Color == darkOverlaySurface, "ApplyTheme(true) should restore dark card background");
+            Console.WriteLine($"  [INFO] theme: ToolbarCard/OptionsCard {darkOverlaySurface} -> ApplyTheme(false) {lightOverlaySurface} -> restored {darkOverlaySurface}, annotations preserved");
 
             // 8) 工具栏显隐：H 键与 ToggleToolbarVisibility() 切换 IsToolbarHidden 并隐藏/恢复 ToolbarCard & OptionsCard
             Assert(!overlay.IsToolbarHidden && overlay.ToolbarCard.Visibility == Visibility.Visible && overlay.OptionsCard.Visibility == Visibility.Visible, "toolbar and options should be visible before toggling");
@@ -685,7 +687,7 @@ internal static partial class Program
             var lightSettings = new AppSettings { ThemeMode = AppThemeMode.Light };
             lightOverlay = ShowOverlay(desktop, lightSettings, export);
             Assert(!lightOverlay.IsDarkThemeActive, "ThemeMode=Light must open new overlay with IsDarkThemeActive=false");
-            Assert(lightOverlay.ToolbarCard.Background is SolidColorBrush lightInit && lightInit.Color == Color.FromArgb(0xF7, 0xFF, 0xFF, 0xFF), $"ThemeMode=Light new overlay ToolbarCard should start #F7FFFFFF, got {(lightOverlay.ToolbarCard.Background as SolidColorBrush)?.Color}");
+            Assert(lightOverlay.ToolbarCard.Background is SolidColorBrush lightInit && lightInit.Color == ThemePalette.Get(false).OverlaySurface, $"ThemeMode=Light new overlay ToolbarCard should start {ThemePalette.Get(false).OverlaySurface}, got {(lightOverlay.ToolbarCard.Background as SolidColorBrush)?.Color}");
             Assert(lightOverlay.CompleteButton is not null && CompleteButtonText(lightOverlay).Contains("完成"), "ThemeMode=Light overlay should still expose 完成 button");
             Console.WriteLine($"  [INFO] ThemeMode=Light initial overlay: dark={lightOverlay.IsDarkThemeActive}, toolbarBg={(lightOverlay.ToolbarCard.Background as SolidColorBrush)?.Color}");
             CloseOverlaySafe(lightOverlay);
@@ -962,6 +964,27 @@ internal static partial class Program
             win.Show();
             PumpUntil(() => win.IsLoaded && win.IsVisible, 5000, "SettingsWindow visible");
             Pump(250);
+            // 深/浅主题实时切换：WindowBackdropBrush / SurfacePrimaryBrush 与 IsDarkTheme 同步
+            Assert(!win.IsDarkTheme, "SettingsWindow constructed with Light ThemeMode should start light");
+            Assert(win.Resources["WindowBackdropBrush"] is SolidColorBrush initBackdrop && initBackdrop.Color == ThemePalette.Get(false).WindowBackdrop,
+                $"SettingsWindow light WindowBackdropBrush should match ThemePalette.Get(false).WindowBackdrop, got {(win.Resources["WindowBackdropBrush"] as SolidColorBrush)?.Color}");
+            Assert(win.Resources["SurfacePrimaryBrush"] is SolidColorBrush initSurface && initSurface.Color == ThemePalette.Get(false).SurfacePrimary,
+                $"SettingsWindow light SurfacePrimaryBrush should match ThemePalette.Get(false).SurfacePrimary, got {(win.Resources["SurfacePrimaryBrush"] as SolidColorBrush)?.Color}");
+            win.ApplyTheme(true);
+            Pump(120);
+            Assert(win.IsDarkTheme, "SettingsWindow ApplyTheme(true) must set IsDarkTheme=true");
+            Assert(win.Resources["WindowBackdropBrush"] is SolidColorBrush darkBackdrop && darkBackdrop.Color == ThemePalette.Get(true).WindowBackdrop,
+                $"SettingsWindow dark WindowBackdropBrush should match ThemePalette.Get(true).WindowBackdrop, got {(win.Resources["WindowBackdropBrush"] as SolidColorBrush)?.Color}");
+            Assert(win.Resources["SurfacePrimaryBrush"] is SolidColorBrush darkSurface && darkSurface.Color == ThemePalette.Get(true).SurfacePrimary,
+                $"SettingsWindow dark SurfacePrimaryBrush should match ThemePalette.Get(true).SurfacePrimary, got {(win.Resources["SurfacePrimaryBrush"] as SolidColorBrush)?.Color}");
+            win.ApplyTheme(false);
+            Pump(120);
+            Assert(!win.IsDarkTheme, "SettingsWindow ApplyTheme(false) must set IsDarkTheme=false");
+            Assert(win.Resources["WindowBackdropBrush"] is SolidColorBrush backBackdrop && backBackdrop.Color == ThemePalette.Get(false).WindowBackdrop,
+                $"SettingsWindow light WindowBackdropBrush should restore ThemePalette.Get(false).WindowBackdrop, got {(win.Resources["WindowBackdropBrush"] as SolidColorBrush)?.Color}");
+            Assert(win.Resources["SurfacePrimaryBrush"] is SolidColorBrush backSurface && backSurface.Color == ThemePalette.Get(false).SurfacePrimary,
+                $"SettingsWindow light SurfacePrimaryBrush should restore ThemePalette.Get(false).SurfacePrimary, got {(win.Resources["SurfacePrimaryBrush"] as SolidColorBrush)?.Color}");
+            Console.WriteLine("  [INFO] SettingsWindow theme: Light -> ApplyTheme(true) Dark -> ApplyTheme(false) Light; WindowBackdropBrush/SurfacePrimaryBrush/IsDarkTheme OK");
             Assert(win.ThemeModeComboBox is not null, "ThemeModeComboBox must exist");
             Assert(win.ThemeModeComboBox!.Items.Count == 3, $"ThemeModeComboBox should offer 3 modes (Dark/Light/System), got {win.ThemeModeComboBox.Items.Count}");
             Assert(win.ThemeModeComboBox.SelectedIndex == 1, $"Light ThemeMode should select index 1, got {win.ThemeModeComboBox.SelectedIndex}");

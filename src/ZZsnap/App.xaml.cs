@@ -386,7 +386,7 @@ public partial class App : WpfApplication
 
             // 让布局与 DWM 合成一帧，确保 GDI BitBlt 不会抓到刚隐藏的贴图残影。
             Dispatcher.Invoke(DispatcherPriority.Render, new Action(() => { }));
-            Thread.Sleep(70);
+            WaitForHiddenPinsRedraw();
 
             CapturedDesktop desktop = _captureService.CaptureVirtualDesktop();
             int desktopWidth = desktop.VirtualBounds.Width;
@@ -526,11 +526,13 @@ public partial class App : WpfApplication
             {
                 // 让布局与 DWM 合成一帧，确保 GDI BitBlt 不会抓到刚隐藏的贴图残影。
                 Dispatcher.Invoke(DispatcherPriority.Render, new Action(() => { }));
-                Thread.Sleep(70);
+                WaitForHiddenPinsRedraw();
             }
 
+            Task<IReadOnlyList<WindowCandidate>> windowEnumerationTask = Task.Run(
+                () => _windowDetector.EnumerateWindows(Environment.ProcessId));
             CapturedDesktop desktop = _captureService.CaptureVirtualDesktop();
-            IReadOnlyList<WindowCandidate> candidates = _windowDetector.EnumerateWindows(Environment.ProcessId);
+            IReadOnlyList<WindowCandidate> candidates = windowEnumerationTask.GetAwaiter().GetResult();
             var overlay = new CaptureOverlayWindow(desktop, candidates, _captureService, _windowDetector, _exportService, _settings);
             overlay.ShowDialog();
             result = overlay.Result;
@@ -736,7 +738,7 @@ public partial class App : WpfApplication
             {
                 // 让布局与 DWM 合成一帧，确保 GDI BitBlt 不会抓到刚隐藏的贴图残影。
                 Dispatcher.Invoke(DispatcherPriority.Render, new Action(() => { }));
-                Thread.Sleep(70);
+                WaitForHiddenPinsRedraw();
             }
 
             var options = new ScrollCaptureOptions(
@@ -1514,6 +1516,26 @@ public partial class App : WpfApplication
         }
         return false;
     }
+
+    /// <summary>
+    /// 隐藏贴图后等待桌面合成器提交两帧，确保 GDI BitBlt 抓不到刚隐藏的贴图残影；
+    /// DwmFlush 不可用或失败时退回短暂等待，避免硬编码 70ms 拖慢截图唤起。
+    /// </summary>
+    private static void WaitForHiddenPinsRedraw()
+    {
+        try
+        {
+            if (DwmFlush() == 0 && DwmFlush() == 0) return;
+        }
+        catch
+        {
+            // dwmapi 不可用或调用失败，走下方兜底等待。
+        }
+        Thread.Sleep(40);
+    }
+
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+    private static extern int DwmFlush();
 
     private static void TryLog(string context, Exception ex)
     {

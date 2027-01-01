@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Automation;
 using ZZsnap.Models;
@@ -37,6 +38,26 @@ public sealed class UIElementSnapshotSession : IDisposable
         bool ChildrenCached,
         bool GrandchildrenPreCached);
 
+    private struct ManagedNode
+    {
+        public AutomationElement Element;
+        public int Depth;
+        public int RawDepth;
+        public bool ChildrenPreCached;
+        public PhysicalRect Bounds;
+        public bool HasBounds;
+    }
+
+    private struct NativeNode
+    {
+        public UiaElement Element;
+        public int Depth;
+        public int RawDepth;
+        public bool ChildrenPreCached;
+        public PhysicalRect Bounds;
+        public bool HasBounds;
+    }
+
     private readonly CapturedDesktop _desktop;
     private readonly Func<WindowCandidate, CancellationToken, IReadOnlyList<SnapElementCandidate>> _elementProbe;
     private readonly ProbeBudget _probeBudget;
@@ -47,6 +68,16 @@ public sealed class UIElementSnapshotSession : IDisposable
     private readonly CancellationTokenSource _cts = new();
     private readonly List<WindowCandidate> _pending = new();
     private readonly HashSet<WindowCandidate> _priorityWindows = new(ReferenceEqualityComparer.Instance);
+
+    // 光标坐标引导：采集线程据此把包含当前光标的容器优先展开。
+    private volatile int _hintVx;
+    private volatile int _hintVy;
+    private volatile bool _hasHint;
+    private int _hintGeneration;
+
+    // 仅由后台采集线程访问/释放的原生 COM UIA3 通道。
+    private NativeUiaChannel? _nativeUia;
+    private bool _nativeUiaUnavailable;
 
     private WindowCandidate[] _topWindows = Array.Empty<WindowCandidate>();
     private Thread? _worker;
@@ -104,6 +135,10 @@ public sealed class UIElementSnapshotSession : IDisposable
         int initialVirtualY,
         bool startBackgroundScan)
     {
+        _hintVx = initialVirtualX;
+        _hintVy = initialVirtualY;
+        _hasHint = true;
+
         var sorted = new List<WindowCandidate>();
         if (topWindows is not null)
         {
@@ -219,25 +254,18 @@ public sealed class UIElementSnapshotSession : IDisposable
                 if (_elementsByWindow.TryGetValue(topWindow.Handle, out IReadOnlyList<SnapElementCandidate>? elements) &&
                     elements is not null)
                 {
-                    var hits = new List<SnapElementCandidate>(elements.Count);
+                    // 元素在入库前已按 CompareHitsByArea 预排好序：这里直接线性扫描，
+                    // 不再分配临时 hits 列表，也不再每帧排序。
+                    SnapElementCandidate? previous = null;
                     for (int i = 0; i < elements.Count; i++)
                     {
                         SnapElementCandidate candidate = elements[i];
                         if (candidate is null) continue;
                         if (!candidate.PhysicalBounds.Contains(virtualPhysX, virtualPhysY)) continue;
-                        hits.Add(candidate);
-                    }
-
-                    hits.Sort(CompareHitsByArea);
-
-                    SnapElementCandidate? previous = null;
-                    for (int i = 0; i < hits.Count; i++)
-                    {
-                        SnapElementCandidate hit = hits[i];
-                        if (previous is not null && AreNearCoincident(hit.PhysicalBounds, previous.PhysicalBounds))
+                        if (previous is not null && AreNearCoincident(candidate.PhysicalBounds, previous.PhysicalBounds))
                             continue;
-                        results.Add(hit);
-                        previous = hit;
+                        results.Add(candidate);
+                        previous = candidate;
                     }
                 }
 
@@ -320,6 +348,11 @@ public sealed class UIElementSnapshotSession : IDisposable
     /// </summary>
     public void PrioritizeWindowAtVirtualPoint(int virtualPhysX, int virtualPhysY)
     {
+        _hintVx = virtualPhysX;
+        _hintVy = virtualPhysY;
+        _hasHint = true;
+        Interlocked.Increment(ref _hintGeneration);
+
         if (_disposed) return;
         try
         {
@@ -478,6 +511,7 @@ public sealed class UIElementSnapshotSession : IDisposable
         }
         finally
         {
+            DisposeNativeChannel();
             FlushNotifications();
             lock (_gate)
             {
@@ -496,7 +530,24 @@ public sealed class UIElementSnapshotSession : IDisposable
             SnapElementCandidate candidate = elements[i];
             if (candidate is not null) list.Add(candidate);
         }
-        return list.Count == 0 ? Array.Empty<SnapElementCandidate>() : list;
+        if (list.Count == 0) return Array.Empty<SnapElementCandidate>();
+        SortHitsInPlace(list);
+        return list;
+    }
+
+    /// <summary>按查询热路径的比较器预排序；已有序时跳过排序（真实探针结果在去重阶段已排好）。</summary>
+    private static void SortHitsInPlace(List<SnapElementCandidate> list)
+    {
+        bool sorted = true;
+        for (int i = 1; i < list.Count; i++)
+        {
+            if (CompareHitsByArea(list[i - 1], list[i]) > 0)
+            {
+                sorted = false;
+                break;
+            }
+        }
+        if (!sorted) list.Sort(CompareHitsByArea);
     }
 
     private void ScheduleNotification(bool immediate)
@@ -706,7 +757,7 @@ public sealed class UIElementSnapshotSession : IDisposable
 
     // ── 真实双路采集：Win32 子窗口 + UIA 批量缓存 ──────────────────────────
 
-    private static IReadOnlyList<SnapElementCandidate> ProbeWindowElements(
+    private IReadOnlyList<SnapElementCandidate> ProbeWindowElements(
         WindowCandidate window,
         CapturedDesktop desktop,
         ProbeBudget budget,
@@ -737,12 +788,27 @@ public sealed class UIElementSnapshotSession : IDisposable
 
             if (responsive && !ct.IsCancellationRequested && stopwatch.ElapsedMilliseconds < budgetMs)
             {
+                bool nativeCollected = false;
                 try
                 {
-                    CollectAutomationElements(window, windowClip, stopwatch, budgetMs, ct, candidates);
+                    nativeCollected = CollectAutomationElementsNative(
+                        window, windowClip, stopwatch, budgetMs, ct, candidates);
                 }
                 catch (Exception)
                 {
+                    nativeCollected = false;
+                }
+
+                // 原生 COM UIA3 通道不可用或失败时，自动回退到托管批量查询。
+                if (!nativeCollected && !ct.IsCancellationRequested && stopwatch.ElapsedMilliseconds < budgetMs)
+                {
+                    try
+                    {
+                        CollectAutomationElementsManaged(window, windowClip, stopwatch, budgetMs, ct, candidates);
+                    }
+                    catch (Exception)
+                    {
+                    }
                 }
             }
 
@@ -840,7 +906,7 @@ public sealed class UIElementSnapshotSession : IDisposable
         }
     }
 
-    private static void CollectAutomationElements(
+    private void CollectAutomationElementsManaged(
         WindowCandidate window,
         PhysicalRect windowClip,
         Stopwatch stopwatch,
@@ -867,8 +933,6 @@ public sealed class UIElementSnapshotSession : IDisposable
             cache.Add(AutomationElement.BoundingRectangleProperty);
             cache.Add(AutomationElement.ControlTypeProperty);
             cache.Add(AutomationElement.IsOffscreenProperty);
-            cache.Add(AutomationElement.NameProperty);
-            cache.Add(AutomationElement.ClassNameProperty);
             cache.TreeScope = TreeScope.Element | TreeScope.Children;
             cache.AutomationElementMode = AutomationElementMode.Full;
             cache.TreeFilter = Automation.ControlViewCondition;
@@ -878,27 +942,42 @@ public sealed class UIElementSnapshotSession : IDisposable
             return;
         }
 
-        var queue = new Queue<(AutomationElement Element, int Depth, int RawDepth, bool ChildrenPreCached)>();
-        queue.Enqueue((root, 0, 0, false));
-        int visited = 0;
-        bool cacheTraversalAvailable = true;
+        var priorityQueue = new Queue<ManagedNode>();
+        var normalQueue = new Queue<ManagedNode>();
+        var rootNode = new ManagedNode
+        {
+            Element = root,
+            Depth = 0,
+            RawDepth = 0,
+            ChildrenPreCached = false
+        };
+        if (HasHintAt(windowClip))
+            priorityQueue.Enqueue(rootNode);
+        else
+            normalQueue.Enqueue(rootNode);
 
-        while (queue.Count > 0)
+        int visited = 0;
+        int seenHintGeneration = Volatile.Read(ref _hintGeneration);
+        int totalQueued = 1;
+
+        while (TryDequeueManaged(priorityQueue, normalQueue, ref seenHintGeneration, out ManagedNode node))
         {
             if (ct.IsCancellationRequested) return;
             if (output.Count >= MaxCandidatesPerWindow) return;
             if (visited >= MaxVisitedNodes) return;
             if (stopwatch.ElapsedMilliseconds >= budgetMs) return;
 
-            (AutomationElement parent, int depth, int rawDepth, bool parentChildrenPreCached) = queue.Dequeue();
+            AutomationElement parent = node.Element;
+            int depth = node.Depth;
+            int rawDepth = node.RawDepth;
             visited++;
+            totalQueued--;
             if (depth >= MaxDepth) continue;
 
             ChildReadResult childResult = ReadChildren(
                 parent,
-                parentChildrenPreCached,
+                node.ChildrenPreCached,
                 cache,
-                ref cacheTraversalAvailable,
                 stopwatch,
                 budgetMs,
                 ct);
@@ -918,8 +997,7 @@ public sealed class UIElementSnapshotSession : IDisposable
                         childResult.ChildrenCached,
                         out System.Windows.Rect rawRect,
                         out string controlTypeName,
-                        out bool isOffscreen,
-                        out string name))
+                        out bool isOffscreen))
                 {
                     continue;
                 }
@@ -927,8 +1005,8 @@ public sealed class UIElementSnapshotSession : IDisposable
                 bool validRect = TryToPhysicalRect(rawRect, out PhysicalRect bounds);
                 bool intersectsWindow = validRect && !bounds.Intersect(windowClip).IsEmpty;
 
-                // 只对确定 IsOffscreen 且完全在窗口外的分支剪枝；其余（含尺寸壳层、Text 等）继续展开。
-                if (isOffscreen && !intersectsWindow) continue;
+                // 剪枝：已有有效矩形但完全落在窗口外（不可能是全窗壳层）的容器不再展开。
+                if (validRect && !intersectsWindow) continue;
 
                 PhysicalRect clipped = intersectsWindow ? bounds.Intersect(windowClip) : default;
                 bool isWindowShell = intersectsWindow && AreNearCoincident(clipped, windowClip);
@@ -946,43 +1024,119 @@ public sealed class UIElementSnapshotSession : IDisposable
                             window.Handle,
                             kind,
                             childDepth,
-                            name,
+                            string.Empty,
                             controlTypeName));
                         if (output.Count >= MaxCandidatesPerWindow) return;
                     }
                 }
 
-                // 与顶层窗口近重合的全窗壳层不占语义深度（否则浏览器/Electron 的 UIA 外壳链
-                // 会在 MaxDepth 内吞掉所有真实内容）；仍受原始遍历深度与访问节点硬上限约束。
                 int nextDepth = isWindowShell ? depth : childDepth;
                 if (nextDepth < MaxDepth &&
                     rawDepth + 1 < MaxTraversalDepth &&
-                    visited + queue.Count < MaxVisitedNodes)
-                    queue.Enqueue((child, nextDepth, rawDepth + 1, childResult.GrandchildrenPreCached));
+                    visited + totalQueued < MaxVisitedNodes)
+                {
+                    var childNode = new ManagedNode
+                    {
+                        Element = child,
+                        Depth = nextDepth,
+                        RawDepth = rawDepth + 1,
+                        ChildrenPreCached = childResult.GrandchildrenPreCached,
+                        Bounds = bounds,
+                        HasBounds = validRect
+                    };
+                    if (validRect && HasHintAt(bounds))
+                        priorityQueue.Enqueue(childNode);
+                    else
+                        normalQueue.Enqueue(childNode);
+                    totalQueued++;
+                }
             }
         }
+    }
+
+    private bool HasHintAt(PhysicalRect bounds)
+    {
+        if (!_hasHint) return false;
+        int hintX = _hintVx;
+        int hintY = _hintVy;
+        return bounds.Contains(hintX, hintY);
+    }
+
+    private bool TryDequeueManaged(
+        Queue<ManagedNode> priorityQueue,
+        Queue<ManagedNode> normalQueue,
+        ref int seenHintGeneration,
+        out ManagedNode node)
+    {
+        if (priorityQueue.Count > 0)
+        {
+            node = priorityQueue.Dequeue();
+            return true;
+        }
+
+        if (normalQueue.Count > 0 && _hasHint)
+        {
+            int generation = Volatile.Read(ref _hintGeneration);
+            if (generation != seenHintGeneration)
+            {
+                seenHintGeneration = generation;
+                int hintX = _hintVx;
+                int hintY = _hintVy;
+                int count = normalQueue.Count;
+                ManagedNode found = default;
+                bool hasFound = false;
+                for (int i = 0; i < count; i++)
+                {
+                    ManagedNode candidate = normalQueue.Dequeue();
+                    if (!hasFound && candidate.HasBounds && candidate.Bounds.Contains(hintX, hintY))
+                    {
+                        found = candidate;
+                        hasFound = true;
+                    }
+                    else
+                    {
+                        normalQueue.Enqueue(candidate);
+                    }
+                }
+                if (hasFound)
+                {
+                    node = found;
+                    return true;
+                }
+            }
+        }
+
+        if (normalQueue.Count > 0)
+        {
+            node = normalQueue.Dequeue();
+            return true;
+        }
+
+        node = default;
+        return false;
     }
 
     private static ChildReadResult ReadChildren(
         AutomationElement parent,
         bool parentChildrenPreCached,
         CacheRequest cache,
-        ref bool cacheTraversalAvailable,
         Stopwatch stopwatch,
         int budgetMs,
         CancellationToken ct)
     {
-        var children = new List<AutomationElement>();
+        var children = new List<AutomationElement>(8);
 
         if (parentChildrenPreCached)
         {
             try
             {
-                AutomationElementCollection cachedChildren = parent.CachedChildren;
+                AutomationElementCollection? cachedChildren = parent.CachedChildren;
                 if (cachedChildren is not null)
                 {
-                    for (int i = 0; i < cachedChildren.Count; i++)
+                    int count = cachedChildren.Count;
+                    for (int i = 0; i < count; i++)
                     {
+                        if (ct.IsCancellationRequested || stopwatch.ElapsedMilliseconds >= budgetMs) break;
                         try
                         {
                             AutomationElement? child = cachedChildren[i];
@@ -1001,32 +1155,40 @@ public sealed class UIElementSnapshotSession : IDisposable
             }
         }
 
-        if (cacheTraversalAvailable)
+        // 缓存激活作用域下用 FindAll 一次性批量取回本层全部子元素，
+        // 不再对每个兄弟节点单独发起跨进程 GetFirstChild/GetNextSibling RPC。
+        try
         {
-            try
+            using (cache.Activate())
             {
-                TreeWalker walker = TreeWalker.ControlViewWalker;
-                AutomationElement? child = walker.GetFirstChild(parent, cache);
-                while (child is not null)
+                AutomationElementCollection all = parent.FindAll(TreeScope.Children, Automation.ControlViewCondition);
+                int count = all.Count;
+                for (int i = 0; i < count; i++)
                 {
-                    children.Add(child);
                     if (ct.IsCancellationRequested || stopwatch.ElapsedMilliseconds >= budgetMs) break;
-                    child = walker.GetNextSibling(child, cache);
+                    try
+                    {
+                        AutomationElement? child = all[i];
+                        if (child is not null) children.Add(child);
+                    }
+                    catch (Exception)
+                    {
+                    }
                 }
-                return new ChildReadResult(children, true, true);
             }
-            catch (Exception)
-            {
-                cacheTraversalAvailable = false;
-                children.Clear();
-            }
+            return new ChildReadResult(children, true, true);
+        }
+        catch (Exception)
+        {
+            children.Clear();
         }
 
-        // 缓存遍历完全不可用时的无缓存回退。
+        // 缓存批取不可用时的无缓存批量回退。
         try
         {
             AutomationElementCollection all = parent.FindAll(TreeScope.Children, Automation.ControlViewCondition);
-            for (int i = 0; i < all.Count; i++)
+            int count = all.Count;
+            for (int i = 0; i < count; i++)
             {
                 if (ct.IsCancellationRequested || stopwatch.ElapsedMilliseconds >= budgetMs) break;
                 try
@@ -1038,12 +1200,13 @@ public sealed class UIElementSnapshotSession : IDisposable
                 {
                 }
             }
+            return new ChildReadResult(children, false, false);
         }
         catch (Exception)
         {
         }
 
-        return new ChildReadResult(children, false, false);
+        return new ChildReadResult(new List<AutomationElement>(0), false, false);
     }
 
     private static bool TryReadAutomationProperties(
@@ -1051,21 +1214,18 @@ public sealed class UIElementSnapshotSession : IDisposable
         bool fromCache,
         out System.Windows.Rect rect,
         out string controlTypeName,
-        out bool isOffscreen,
-        out string name)
+        out bool isOffscreen)
     {
         rect = default;
         controlTypeName = string.Empty;
         isOffscreen = false;
-        name = string.Empty;
         try
         {
             AutomationElement.AutomationElementInformation info = fromCache ? element.Cached : element.Current;
             rect = info.BoundingRectangle;
             ControlType? controlType = info.ControlType;
-            controlTypeName = controlType?.ProgrammaticName ?? string.Empty;
+            controlTypeName = StripControlTypePrefix(controlType?.ProgrammaticName ?? string.Empty);
             isOffscreen = info.IsOffscreen;
-            name = info.Name ?? string.Empty;
             return true;
         }
         catch (Exception)
@@ -1073,6 +1233,767 @@ public sealed class UIElementSnapshotSession : IDisposable
             return false;
         }
     }
+
+    // ── 原生 COM UIA3 批量查询通道（零外部依赖） ─────────────────────────
+
+    private const int TreeScopeElement = 1;
+    private const int TreeScopeChildren = 2;
+    private const int AutomationElementModeFull = 1;
+    private const int BoundingRectanglePropertyId = 30001;
+    private const int ControlTypePropertyId = 30003;
+    private const int IsOffscreenPropertyId = 30022;
+
+    private static readonly Guid ClsidUia8 = new("e22ad333-b25f-460c-83d0-0581107395c9");
+    private static readonly Guid ClsidUia = new("ff48dba4-60ef-4201-aa87-54103eef594e");
+    private static readonly Guid IidUiaAutomation = new("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee");
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [ComImport, Guid("352ffba8-0973-437c-a61f-f64cafd81df9"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface UiaCondition
+    {
+    }
+
+    [ComImport, Guid("b32a92b5-bc25-4078-9c08-d7ee95c48e03"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface UiaCacheRequest
+    {
+        [PreserveSig] int AddProperty(int propertyId);
+        [PreserveSig] int AddPattern(int patternId);
+        [PreserveSig] int Clone([MarshalAs(UnmanagedType.Interface)] out UiaCacheRequest? cloned);
+        [PreserveSig] int get_TreeScope(out int scope);
+        [PreserveSig] int put_TreeScope(int scope);
+        [PreserveSig] int get_TreeFilter([MarshalAs(UnmanagedType.Interface)] out UiaCondition? filter);
+        [PreserveSig] int put_TreeFilter([MarshalAs(UnmanagedType.Interface)] UiaCondition? filter);
+        [PreserveSig] int get_AutomationElementMode(out int mode);
+        [PreserveSig] int put_AutomationElementMode(int mode);
+    }
+
+    [ComImport, Guid("14314595-b4bc-4055-95f2-58f2e42c9855"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface UiaElementArray
+    {
+        [PreserveSig] int get_Length(out int length);
+        [PreserveSig] int GetElement(int index, [MarshalAs(UnmanagedType.Interface)] out UiaElement? element);
+    }
+
+    [ComImport, Guid("d22108aa-8ac5-49a5-837b-37bbb3d7591e"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface UiaElement
+    {
+        [PreserveSig] int SetFocus();
+        [PreserveSig] int GetRuntimeId(out IntPtr runtimeId);
+        [PreserveSig] int FindFirst(int scope, [MarshalAs(UnmanagedType.Interface)] UiaCondition? condition, [MarshalAs(UnmanagedType.Interface)] out UiaElement? found);
+        [PreserveSig] int FindAll(int scope, [MarshalAs(UnmanagedType.Interface)] UiaCondition? condition, [MarshalAs(UnmanagedType.Interface)] out UiaElementArray? found);
+        [PreserveSig] int FindFirstBuildCache(int scope, [MarshalAs(UnmanagedType.Interface)] UiaCondition? condition, [MarshalAs(UnmanagedType.Interface)] UiaCacheRequest? cacheRequest, [MarshalAs(UnmanagedType.Interface)] out UiaElement? found);
+        [PreserveSig] int FindAllBuildCache(int scope, [MarshalAs(UnmanagedType.Interface)] UiaCondition? condition, [MarshalAs(UnmanagedType.Interface)] UiaCacheRequest? cacheRequest, [MarshalAs(UnmanagedType.Interface)] out UiaElementArray? found);
+        [PreserveSig] int BuildUpdatedCache([MarshalAs(UnmanagedType.Interface)] UiaCacheRequest? cacheRequest, [MarshalAs(UnmanagedType.Interface)] out UiaElement? updatedElement);
+        [PreserveSig] int GetCurrentPropertyValue(int propertyId, out IntPtr retVal);
+        [PreserveSig] int GetCurrentPropertyValueEx(int propertyId, int ignoreDefaultValue, out IntPtr retVal);
+        [PreserveSig] int GetCachedPropertyValue(int propertyId, out IntPtr retVal);
+        [PreserveSig] int GetCachedPropertyValueEx(int propertyId, int ignoreDefaultValue, out IntPtr retVal);
+        [PreserveSig] int GetCurrentPatternAs(int patternId, ref Guid riid, out IntPtr patternObject);
+        [PreserveSig] int GetCachedPatternAs(int patternId, ref Guid riid, out IntPtr patternObject);
+        [PreserveSig] int GetCurrentPattern(int patternId, out IntPtr patternObject);
+        [PreserveSig] int GetCachedPattern(int patternId, out IntPtr patternObject);
+        [PreserveSig] int GetCachedParent([MarshalAs(UnmanagedType.Interface)] out UiaElement? parent);
+        [PreserveSig] int GetCachedChildren([MarshalAs(UnmanagedType.Interface)] out UiaElementArray? children);
+        [PreserveSig] int get_CurrentProcessId(out int retVal);
+        [PreserveSig] int get_CurrentControlType(out int retVal);
+        [PreserveSig] int get_CurrentLocalizedControlType(out IntPtr retVal);
+        [PreserveSig] int get_CurrentName(out IntPtr retVal);
+        [PreserveSig] int get_CurrentAcceleratorKey(out IntPtr retVal);
+        [PreserveSig] int get_CurrentAccessKey(out IntPtr retVal);
+        [PreserveSig] int get_CurrentHasKeyboardFocus(out int retVal);
+        [PreserveSig] int get_CurrentIsKeyboardFocusable(out int retVal);
+        [PreserveSig] int get_CurrentIsEnabled(out int retVal);
+        [PreserveSig] int get_CurrentAutomationId(out IntPtr retVal);
+        [PreserveSig] int get_CurrentClassName(out IntPtr retVal);
+        [PreserveSig] int get_CurrentHelpText(out IntPtr retVal);
+        [PreserveSig] int get_CurrentCulture(out int retVal);
+        [PreserveSig] int get_CurrentIsControlElement(out int retVal);
+        [PreserveSig] int get_CurrentIsContentElement(out int retVal);
+        [PreserveSig] int get_CurrentIsPassword(out int retVal);
+        [PreserveSig] int get_CurrentNativeWindowHandle(out int retVal);
+        [PreserveSig] int get_CurrentItemType(out IntPtr retVal);
+        [PreserveSig] int get_CurrentIsOffscreen(out int retVal);
+        [PreserveSig] int get_CurrentOrientation(out int retVal);
+        [PreserveSig] int get_CurrentFrameworkId(out IntPtr retVal);
+        [PreserveSig] int get_CurrentIsRequiredForForm(out int retVal);
+        [PreserveSig] int get_CurrentItemStatus(out IntPtr retVal);
+        [PreserveSig] int get_CurrentBoundingRectangle(out NativeRect retVal);
+        [PreserveSig] int get_CurrentLabeledBy([MarshalAs(UnmanagedType.Interface)] out UiaElement? retVal);
+        [PreserveSig] int get_CurrentAriaRole(out IntPtr retVal);
+        [PreserveSig] int get_CurrentAriaProperties(out IntPtr retVal);
+        [PreserveSig] int get_CurrentIsDataValidForForm(out int retVal);
+        [PreserveSig] int get_CurrentControllerFor([MarshalAs(UnmanagedType.Interface)] out UiaElementArray? retVal);
+        [PreserveSig] int get_CurrentDescribedBy([MarshalAs(UnmanagedType.Interface)] out UiaElementArray? retVal);
+        [PreserveSig] int get_CurrentFlowsTo([MarshalAs(UnmanagedType.Interface)] out UiaElementArray? retVal);
+        [PreserveSig] int get_CurrentProviderDescription(out IntPtr retVal);
+        [PreserveSig] int get_CachedProcessId(out int retVal);
+        [PreserveSig] int get_CachedControlType(out int retVal);
+        [PreserveSig] int get_CachedLocalizedControlType(out IntPtr retVal);
+        [PreserveSig] int get_CachedName(out IntPtr retVal);
+        [PreserveSig] int get_CachedAcceleratorKey(out IntPtr retVal);
+        [PreserveSig] int get_CachedAccessKey(out IntPtr retVal);
+        [PreserveSig] int get_CachedHasKeyboardFocus(out int retVal);
+        [PreserveSig] int get_CachedIsKeyboardFocusable(out int retVal);
+        [PreserveSig] int get_CachedIsEnabled(out int retVal);
+        [PreserveSig] int get_CachedAutomationId(out IntPtr retVal);
+        [PreserveSig] int get_CachedClassName(out IntPtr retVal);
+        [PreserveSig] int get_CachedHelpText(out IntPtr retVal);
+        [PreserveSig] int get_CachedCulture(out int retVal);
+        [PreserveSig] int get_CachedIsControlElement(out int retVal);
+        [PreserveSig] int get_CachedIsContentElement(out int retVal);
+        [PreserveSig] int get_CachedIsPassword(out int retVal);
+        [PreserveSig] int get_CachedNativeWindowHandle(out int retVal);
+        [PreserveSig] int get_CachedItemType(out IntPtr retVal);
+        [PreserveSig] int get_CachedIsOffscreen(out int retVal);
+        [PreserveSig] int get_CachedOrientation(out int retVal);
+        [PreserveSig] int get_CachedFrameworkId(out IntPtr retVal);
+        [PreserveSig] int get_CachedIsRequiredForForm(out int retVal);
+        [PreserveSig] int get_CachedItemStatus(out IntPtr retVal);
+        [PreserveSig] int get_CachedBoundingRectangle(out NativeRect retVal);
+        [PreserveSig] int get_CachedLabeledBy([MarshalAs(UnmanagedType.Interface)] out UiaElement? retVal);
+        [PreserveSig] int get_CachedAriaRole(out IntPtr retVal);
+        [PreserveSig] int get_CachedAriaProperties(out IntPtr retVal);
+        [PreserveSig] int get_CachedIsDataValidForForm(out int retVal);
+        [PreserveSig] int get_CachedControllerFor([MarshalAs(UnmanagedType.Interface)] out UiaElementArray? retVal);
+        [PreserveSig] int get_CachedDescribedBy([MarshalAs(UnmanagedType.Interface)] out UiaElementArray? retVal);
+        [PreserveSig] int get_CachedFlowsTo([MarshalAs(UnmanagedType.Interface)] out UiaElementArray? retVal);
+        [PreserveSig] int get_CachedProviderDescription(out IntPtr retVal);
+        [PreserveSig] int GetClickablePoint(out IntPtr clickablePoint);
+    }
+
+    [ComImport, Guid("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface UiaAutomation
+    {
+        [PreserveSig] int CompareElements(IntPtr el1, IntPtr el2, out int areSame);
+        [PreserveSig] int CompareRuntimeIds(IntPtr runtimeId1, IntPtr runtimeId2, out int areSame);
+        [PreserveSig] int GetRootElement([MarshalAs(UnmanagedType.Interface)] out UiaElement? root);
+        [PreserveSig] int ElementFromHandle(IntPtr hwnd, [MarshalAs(UnmanagedType.Interface)] out UiaElement? element);
+        [PreserveSig] int ElementFromPoint(IntPtr pt, [MarshalAs(UnmanagedType.Interface)] out UiaElement? element);
+        [PreserveSig] int GetFocusedElement([MarshalAs(UnmanagedType.Interface)] out UiaElement? element);
+        [PreserveSig] int GetRootElementBuildCache([MarshalAs(UnmanagedType.Interface)] UiaCacheRequest? cacheRequest, [MarshalAs(UnmanagedType.Interface)] out UiaElement? root);
+        [PreserveSig] int ElementFromHandleBuildCache(IntPtr hwnd, [MarshalAs(UnmanagedType.Interface)] UiaCacheRequest? cacheRequest, [MarshalAs(UnmanagedType.Interface)] out UiaElement? element);
+        [PreserveSig] int ElementFromPointBuildCache(IntPtr pt, [MarshalAs(UnmanagedType.Interface)] UiaCacheRequest? cacheRequest, [MarshalAs(UnmanagedType.Interface)] out UiaElement? element);
+        [PreserveSig] int GetFocusedElementBuildCache([MarshalAs(UnmanagedType.Interface)] UiaCacheRequest? cacheRequest, [MarshalAs(UnmanagedType.Interface)] out UiaElement? element);
+        [PreserveSig] int CreateTreeWalker([MarshalAs(UnmanagedType.Interface)] UiaCondition? condition, out IntPtr walker);
+        [PreserveSig] int get_ControlViewWalker(out IntPtr walker);
+        [PreserveSig] int get_ContentViewWalker(out IntPtr walker);
+        [PreserveSig] int get_RawViewWalker(out IntPtr walker);
+        [PreserveSig] int get_RawViewCondition([MarshalAs(UnmanagedType.Interface)] out UiaCondition? condition);
+        [PreserveSig] int get_ControlViewCondition([MarshalAs(UnmanagedType.Interface)] out UiaCondition? condition);
+        [PreserveSig] int get_ContentViewCondition([MarshalAs(UnmanagedType.Interface)] out UiaCondition? condition);
+        [PreserveSig] int CreateCacheRequest([MarshalAs(UnmanagedType.Interface)] out UiaCacheRequest? cacheRequest);
+        [PreserveSig] int CreateTrueCondition([MarshalAs(UnmanagedType.Interface)] out UiaCondition? condition);
+        [PreserveSig] int CreateFalseCondition([MarshalAs(UnmanagedType.Interface)] out UiaCondition? condition);
+        [PreserveSig] int CreatePropertyCondition(int propertyId, IntPtr value, [MarshalAs(UnmanagedType.Interface)] out UiaCondition? condition);
+        [PreserveSig] int CreatePropertyConditionEx(int propertyId, IntPtr value, int flags, [MarshalAs(UnmanagedType.Interface)] out UiaCondition? condition);
+        [PreserveSig] int CreateAndCondition([MarshalAs(UnmanagedType.Interface)] UiaCondition? first, [MarshalAs(UnmanagedType.Interface)] UiaCondition? second, [MarshalAs(UnmanagedType.Interface)] out UiaCondition? condition);
+        [PreserveSig] int CreateAndConditionFromArray(IntPtr conditions, [MarshalAs(UnmanagedType.Interface)] out UiaCondition? condition);
+        [PreserveSig] int CreateAndConditionFromNativeArray(IntPtr conditions, int count, [MarshalAs(UnmanagedType.Interface)] out UiaCondition? condition);
+        [PreserveSig] int CreateOrCondition([MarshalAs(UnmanagedType.Interface)] UiaCondition? first, [MarshalAs(UnmanagedType.Interface)] UiaCondition? second, [MarshalAs(UnmanagedType.Interface)] out UiaCondition? condition);
+        [PreserveSig] int CreateOrConditionFromArray(IntPtr conditions, [MarshalAs(UnmanagedType.Interface)] out UiaCondition? condition);
+        [PreserveSig] int CreateOrConditionFromNativeArray(IntPtr conditions, int count, [MarshalAs(UnmanagedType.Interface)] out UiaCondition? condition);
+        [PreserveSig] int CreateNotCondition([MarshalAs(UnmanagedType.Interface)] UiaCondition? condition, [MarshalAs(UnmanagedType.Interface)] out UiaCondition? result);
+        [PreserveSig] int AddAutomationEventHandler(int eventId, [MarshalAs(UnmanagedType.Interface)] UiaElement? element, int scope, [MarshalAs(UnmanagedType.Interface)] UiaCacheRequest? cacheRequest, IntPtr handler);
+        [PreserveSig] int RemoveAutomationEventHandler(int eventId, [MarshalAs(UnmanagedType.Interface)] UiaElement? element, IntPtr handler);
+        [PreserveSig] int AddPropertyChangedEventHandlerNativeArray([MarshalAs(UnmanagedType.Interface)] UiaElement? element, int scope, [MarshalAs(UnmanagedType.Interface)] UiaCacheRequest? cacheRequest, IntPtr handler, IntPtr propertyArray, int propertyCount);
+        [PreserveSig] int AddPropertyChangedEventHandler([MarshalAs(UnmanagedType.Interface)] UiaElement? element, int scope, [MarshalAs(UnmanagedType.Interface)] UiaCacheRequest? cacheRequest, IntPtr handler, IntPtr propertyArray);
+        [PreserveSig] int RemovePropertyChangedEventHandler([MarshalAs(UnmanagedType.Interface)] UiaElement? element, IntPtr handler);
+        [PreserveSig] int AddStructureChangedEventHandler([MarshalAs(UnmanagedType.Interface)] UiaElement? element, int scope, [MarshalAs(UnmanagedType.Interface)] UiaCacheRequest? cacheRequest, IntPtr handler);
+        [PreserveSig] int RemoveStructureChangedEventHandler([MarshalAs(UnmanagedType.Interface)] UiaElement? element, IntPtr handler);
+        [PreserveSig] int AddFocusChangedEventHandler([MarshalAs(UnmanagedType.Interface)] UiaCacheRequest? cacheRequest, IntPtr handler);
+        [PreserveSig] int RemoveFocusChangedEventHandler(IntPtr handler);
+        [PreserveSig] int RemoveAllEventHandlers();
+        [PreserveSig] int IntNativeArrayToSafeArray(IntPtr array, int arrayCount, out IntPtr safeArray);
+        [PreserveSig] int IntSafeArrayToNativeArray(IntPtr safeArray, out IntPtr array, out int arrayCount);
+        [PreserveSig] int RectToVariant(NativeRect rect, out IntPtr variant);
+        [PreserveSig] int VariantToRect(IntPtr variant, out NativeRect rect);
+        [PreserveSig] int SafeArrayToRectNativeArray(IntPtr safeArray, out IntPtr rects, out int rectCount);
+        [PreserveSig] int CreateProxyFactoryEntry(IntPtr factory, out IntPtr proxyFactoryEntry);
+        [PreserveSig] int get_ProxyFactoryMapping(out IntPtr mapping);
+        [PreserveSig] int GetPropertyProgrammaticName(int propertyId, out IntPtr name);
+        [PreserveSig] int GetPatternProgrammaticName(int patternId, out IntPtr name);
+        [PreserveSig] int PollForPotentialSupportedPatterns([MarshalAs(UnmanagedType.Interface)] UiaElement? element, out IntPtr patternIds, out IntPtr names);
+        [PreserveSig] int PollForPotentialSupportedProperties([MarshalAs(UnmanagedType.Interface)] UiaElement? element, out IntPtr propertyIds, out IntPtr names);
+        [PreserveSig] int CheckNotSupported(IntPtr value, out int isNotSupported);
+        [PreserveSig] int get_ReservedNotSupportedValue(out IntPtr value);
+        [PreserveSig] int get_ReservedMixedAttributeValue(out IntPtr value);
+        [PreserveSig] int ElementFromIAccessible(IntPtr accessible, int childId, [MarshalAs(UnmanagedType.Interface)] out UiaElement? element);
+        [PreserveSig] int ElementFromIAccessibleBuildCache(IntPtr accessible, int childId, [MarshalAs(UnmanagedType.Interface)] UiaCacheRequest? cacheRequest, [MarshalAs(UnmanagedType.Interface)] out UiaElement? element);
+    }
+
+    [ComImport, Guid("34723aff-0c9d-49d0-9896-7ab52df8cd8a"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface UiaAutomation2
+    {
+        [PreserveSig] int CompareElements(IntPtr el1, IntPtr el2, out int areSame);
+        [PreserveSig] int CompareRuntimeIds(IntPtr runtimeId1, IntPtr runtimeId2, out int areSame);
+        [PreserveSig] int GetRootElement([MarshalAs(UnmanagedType.Interface)] out UiaElement? root);
+        [PreserveSig] int ElementFromHandle(IntPtr hwnd, [MarshalAs(UnmanagedType.Interface)] out UiaElement? element);
+        [PreserveSig] int ElementFromPoint(IntPtr pt, [MarshalAs(UnmanagedType.Interface)] out UiaElement? element);
+        [PreserveSig] int GetFocusedElement([MarshalAs(UnmanagedType.Interface)] out UiaElement? element);
+        [PreserveSig] int GetRootElementBuildCache([MarshalAs(UnmanagedType.Interface)] UiaCacheRequest? cacheRequest, [MarshalAs(UnmanagedType.Interface)] out UiaElement? root);
+        [PreserveSig] int ElementFromHandleBuildCache(IntPtr hwnd, [MarshalAs(UnmanagedType.Interface)] UiaCacheRequest? cacheRequest, [MarshalAs(UnmanagedType.Interface)] out UiaElement? element);
+        [PreserveSig] int ElementFromPointBuildCache(IntPtr pt, [MarshalAs(UnmanagedType.Interface)] UiaCacheRequest? cacheRequest, [MarshalAs(UnmanagedType.Interface)] out UiaElement? element);
+        [PreserveSig] int GetFocusedElementBuildCache([MarshalAs(UnmanagedType.Interface)] UiaCacheRequest? cacheRequest, [MarshalAs(UnmanagedType.Interface)] out UiaElement? element);
+        [PreserveSig] int CreateTreeWalker([MarshalAs(UnmanagedType.Interface)] UiaCondition? condition, out IntPtr walker);
+        [PreserveSig] int get_ControlViewWalker(out IntPtr walker);
+        [PreserveSig] int get_ContentViewWalker(out IntPtr walker);
+        [PreserveSig] int get_RawViewWalker(out IntPtr walker);
+        [PreserveSig] int get_RawViewCondition([MarshalAs(UnmanagedType.Interface)] out UiaCondition? condition);
+        [PreserveSig] int get_ControlViewCondition([MarshalAs(UnmanagedType.Interface)] out UiaCondition? condition);
+        [PreserveSig] int get_ContentViewCondition([MarshalAs(UnmanagedType.Interface)] out UiaCondition? condition);
+        [PreserveSig] int CreateCacheRequest([MarshalAs(UnmanagedType.Interface)] out UiaCacheRequest? cacheRequest);
+        [PreserveSig] int CreateTrueCondition([MarshalAs(UnmanagedType.Interface)] out UiaCondition? condition);
+        [PreserveSig] int CreateFalseCondition([MarshalAs(UnmanagedType.Interface)] out UiaCondition? condition);
+        [PreserveSig] int CreatePropertyCondition(int propertyId, IntPtr value, [MarshalAs(UnmanagedType.Interface)] out UiaCondition? condition);
+        [PreserveSig] int CreatePropertyConditionEx(int propertyId, IntPtr value, int flags, [MarshalAs(UnmanagedType.Interface)] out UiaCondition? condition);
+        [PreserveSig] int CreateAndCondition([MarshalAs(UnmanagedType.Interface)] UiaCondition? first, [MarshalAs(UnmanagedType.Interface)] UiaCondition? second, [MarshalAs(UnmanagedType.Interface)] out UiaCondition? condition);
+        [PreserveSig] int CreateAndConditionFromArray(IntPtr conditions, [MarshalAs(UnmanagedType.Interface)] out UiaCondition? condition);
+        [PreserveSig] int CreateAndConditionFromNativeArray(IntPtr conditions, int count, [MarshalAs(UnmanagedType.Interface)] out UiaCondition? condition);
+        [PreserveSig] int CreateOrCondition([MarshalAs(UnmanagedType.Interface)] UiaCondition? first, [MarshalAs(UnmanagedType.Interface)] UiaCondition? second, [MarshalAs(UnmanagedType.Interface)] out UiaCondition? condition);
+        [PreserveSig] int CreateOrConditionFromArray(IntPtr conditions, [MarshalAs(UnmanagedType.Interface)] out UiaCondition? condition);
+        [PreserveSig] int CreateOrConditionFromNativeArray(IntPtr conditions, int count, [MarshalAs(UnmanagedType.Interface)] out UiaCondition? condition);
+        [PreserveSig] int CreateNotCondition([MarshalAs(UnmanagedType.Interface)] UiaCondition? condition, [MarshalAs(UnmanagedType.Interface)] out UiaCondition? result);
+        [PreserveSig] int AddAutomationEventHandler(int eventId, [MarshalAs(UnmanagedType.Interface)] UiaElement? element, int scope, [MarshalAs(UnmanagedType.Interface)] UiaCacheRequest? cacheRequest, IntPtr handler);
+        [PreserveSig] int RemoveAutomationEventHandler(int eventId, [MarshalAs(UnmanagedType.Interface)] UiaElement? element, IntPtr handler);
+        [PreserveSig] int AddPropertyChangedEventHandlerNativeArray([MarshalAs(UnmanagedType.Interface)] UiaElement? element, int scope, [MarshalAs(UnmanagedType.Interface)] UiaCacheRequest? cacheRequest, IntPtr handler, IntPtr propertyArray, int propertyCount);
+        [PreserveSig] int AddPropertyChangedEventHandler([MarshalAs(UnmanagedType.Interface)] UiaElement? element, int scope, [MarshalAs(UnmanagedType.Interface)] UiaCacheRequest? cacheRequest, IntPtr handler, IntPtr propertyArray);
+        [PreserveSig] int RemovePropertyChangedEventHandler([MarshalAs(UnmanagedType.Interface)] UiaElement? element, IntPtr handler);
+        [PreserveSig] int AddStructureChangedEventHandler([MarshalAs(UnmanagedType.Interface)] UiaElement? element, int scope, [MarshalAs(UnmanagedType.Interface)] UiaCacheRequest? cacheRequest, IntPtr handler);
+        [PreserveSig] int RemoveStructureChangedEventHandler([MarshalAs(UnmanagedType.Interface)] UiaElement? element, IntPtr handler);
+        [PreserveSig] int AddFocusChangedEventHandler([MarshalAs(UnmanagedType.Interface)] UiaCacheRequest? cacheRequest, IntPtr handler);
+        [PreserveSig] int RemoveFocusChangedEventHandler(IntPtr handler);
+        [PreserveSig] int RemoveAllEventHandlers();
+        [PreserveSig] int IntNativeArrayToSafeArray(IntPtr array, int arrayCount, out IntPtr safeArray);
+        [PreserveSig] int IntSafeArrayToNativeArray(IntPtr safeArray, out IntPtr array, out int arrayCount);
+        [PreserveSig] int RectToVariant(NativeRect rect, out IntPtr variant);
+        [PreserveSig] int VariantToRect(IntPtr variant, out NativeRect rect);
+        [PreserveSig] int SafeArrayToRectNativeArray(IntPtr safeArray, out IntPtr rects, out int rectCount);
+        [PreserveSig] int CreateProxyFactoryEntry(IntPtr factory, out IntPtr proxyFactoryEntry);
+        [PreserveSig] int get_ProxyFactoryMapping(out IntPtr mapping);
+        [PreserveSig] int GetPropertyProgrammaticName(int propertyId, out IntPtr name);
+        [PreserveSig] int GetPatternProgrammaticName(int patternId, out IntPtr name);
+        [PreserveSig] int PollForPotentialSupportedPatterns([MarshalAs(UnmanagedType.Interface)] UiaElement? element, out IntPtr patternIds, out IntPtr names);
+        [PreserveSig] int PollForPotentialSupportedProperties([MarshalAs(UnmanagedType.Interface)] UiaElement? element, out IntPtr propertyIds, out IntPtr names);
+        [PreserveSig] int CheckNotSupported(IntPtr value, out int isNotSupported);
+        [PreserveSig] int get_ReservedNotSupportedValue(out IntPtr value);
+        [PreserveSig] int get_ReservedMixedAttributeValue(out IntPtr value);
+        [PreserveSig] int ElementFromIAccessible(IntPtr accessible, int childId, [MarshalAs(UnmanagedType.Interface)] out UiaElement? element);
+        [PreserveSig] int ElementFromIAccessibleBuildCache(IntPtr accessible, int childId, [MarshalAs(UnmanagedType.Interface)] UiaCacheRequest? cacheRequest, [MarshalAs(UnmanagedType.Interface)] out UiaElement? element);
+        [PreserveSig] int get_AutoSetFocus(out int value);
+        [PreserveSig] int put_AutoSetFocus(int value);
+        [PreserveSig] int get_ConnectionTimeout(out int value);
+        [PreserveSig] int put_ConnectionTimeout(int value);
+        [PreserveSig] int get_TransactionTimeout(out int value);
+        [PreserveSig] int put_TransactionTimeout(int value);
+    }
+
+    private sealed class NativeUiaChannel : IDisposable
+    {
+        private const uint ClsctxInprocServer = 1;
+
+        [DllImport("ole32.dll", ExactSpelling = true)]
+        private static extern int CoCreateInstance(
+            ref Guid rclsid,
+            IntPtr pUnkOuter,
+            uint dwClsContext,
+            ref Guid riid,
+            out IntPtr ppv);
+
+        public UiaAutomation Automation = null!;
+        public UiaCondition Condition = null!;
+        public UiaCacheRequest RootRequest = null!;
+        public UiaCacheRequest ChildrenRequest = null!;
+        private bool _disposed;
+
+        public static NativeUiaChannel? TryCreate()
+        {
+            UiaAutomation? automation = null;
+            UiaCondition? condition = null;
+            UiaCacheRequest? rootRequest = null;
+            UiaCacheRequest? childrenRequest = null;
+            try
+            {
+                automation = TryCreateAutomation(ClsidUia8) ?? TryCreateAutomation(ClsidUia);
+                if (automation is null) return null;
+
+                try
+                {
+                    if (automation is UiaAutomation2 automation2)
+                    {
+                        automation2.put_ConnectionTimeout(120);
+                        automation2.put_TransactionTimeout(150);
+                    }
+                }
+                catch (Exception)
+                {
+                }
+
+                if (automation.get_ControlViewCondition(out condition) != 0 || condition is null)
+                {
+                    ReleaseComQuietly(condition);
+                    ReleaseComQuietly(automation);
+                    return null;
+                }
+
+                if (automation.CreateCacheRequest(out rootRequest) != 0 ||
+                    rootRequest is null ||
+                    !ConfigureRequest(rootRequest, condition, TreeScopeElement))
+                {
+                    ReleaseComQuietly(rootRequest);
+                    ReleaseComQuietly(condition);
+                    ReleaseComQuietly(automation);
+                    return null;
+                }
+
+                if (automation.CreateCacheRequest(out childrenRequest) != 0 ||
+                    childrenRequest is null ||
+                    !ConfigureRequest(childrenRequest, condition, TreeScopeElement))
+                {
+                    ReleaseComQuietly(childrenRequest);
+                    ReleaseComQuietly(rootRequest);
+                    ReleaseComQuietly(condition);
+                    ReleaseComQuietly(automation);
+                    return null;
+                }
+
+                return new NativeUiaChannel
+                {
+                    Automation = automation,
+                    Condition = condition,
+                    RootRequest = rootRequest,
+                    ChildrenRequest = childrenRequest
+                };
+            }
+            catch (Exception)
+            {
+                ReleaseComQuietly(childrenRequest);
+                ReleaseComQuietly(rootRequest);
+                ReleaseComQuietly(condition);
+                ReleaseComQuietly(automation);
+                return null;
+            }
+        }
+
+        private static bool ConfigureRequest(UiaCacheRequest request, UiaCondition condition, int treeScope)
+        {
+            if (request.AddProperty(BoundingRectanglePropertyId) != 0) return false;
+            if (request.AddProperty(ControlTypePropertyId) != 0) return false;
+            if (request.AddProperty(IsOffscreenPropertyId) != 0) return false;
+            if (request.put_TreeFilter(condition) != 0) return false;
+            if (request.put_TreeScope(treeScope) != 0) return false;
+            if (request.put_AutomationElementMode(AutomationElementModeFull) != 0) return false;
+            return true;
+        }
+
+        private static UiaAutomation? TryCreateAutomation(Guid clsid)
+        {
+            IntPtr ptr = IntPtr.Zero;
+            try
+            {
+                Guid iid = IidUiaAutomation;
+                int hr = CoCreateInstance(ref clsid, IntPtr.Zero, ClsctxInprocServer, ref iid, out ptr);
+                if (hr != 0 || ptr == IntPtr.Zero) return null;
+                object comObject = Marshal.GetObjectForIUnknown(ptr);
+                if (comObject is UiaAutomation automation) return automation;
+                ReleaseComQuietly(comObject);
+                return null;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+            finally
+            {
+                if (ptr != IntPtr.Zero) Marshal.Release(ptr);
+            }
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            ReleaseComQuietly(ChildrenRequest);
+            ReleaseComQuietly(RootRequest);
+            ReleaseComQuietly(Condition);
+            ReleaseComQuietly(Automation);
+            ChildrenRequest = null!;
+            RootRequest = null!;
+            Condition = null!;
+            Automation = null!;
+        }
+    }
+
+    private static void ReleaseComQuietly(object? comObject)
+    {
+        if (comObject is null) return;
+        try
+        {
+            if (Marshal.IsComObject(comObject))
+                Marshal.ReleaseComObject(comObject);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private void DisposeNativeChannel()
+    {
+        NativeUiaChannel? channel = _nativeUia;
+        _nativeUia = null;
+        if (channel is null) return;
+        try
+        {
+            channel.Dispose();
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private void DrainNativeQueue(Queue<NativeNode> queue)
+    {
+        while (queue.Count > 0)
+        {
+            NativeNode node = queue.Dequeue();
+            ReleaseComQuietly(node.Element);
+        }
+    }
+
+    private bool TryDequeueNative(
+        Queue<NativeNode> priorityQueue,
+        Queue<NativeNode> normalQueue,
+        ref int seenHintGeneration,
+        out NativeNode node)
+    {
+        if (priorityQueue.Count > 0)
+        {
+            node = priorityQueue.Dequeue();
+            return true;
+        }
+
+        if (normalQueue.Count > 0 && _hasHint)
+        {
+            int generation = Volatile.Read(ref _hintGeneration);
+            if (generation != seenHintGeneration)
+            {
+                seenHintGeneration = generation;
+                int hintX = _hintVx;
+                int hintY = _hintVy;
+                int count = normalQueue.Count;
+                NativeNode found = default;
+                bool hasFound = false;
+                for (int i = 0; i < count; i++)
+                {
+                    NativeNode candidate = normalQueue.Dequeue();
+                    if (!hasFound && candidate.HasBounds && candidate.Bounds.Contains(hintX, hintY))
+                    {
+                        found = candidate;
+                        hasFound = true;
+                    }
+                    else
+                    {
+                        normalQueue.Enqueue(candidate);
+                    }
+                }
+                if (hasFound)
+                {
+                    node = found;
+                    return true;
+                }
+            }
+        }
+
+        if (normalQueue.Count > 0)
+        {
+            node = normalQueue.Dequeue();
+            return true;
+        }
+
+        node = default;
+        return false;
+    }
+
+    private bool CollectAutomationElementsNative(
+        WindowCandidate window,
+        PhysicalRect windowClip,
+        Stopwatch stopwatch,
+        int budgetMs,
+        CancellationToken ct,
+        List<SnapElementCandidate> output)
+    {
+        if (window.Handle == IntPtr.Zero || _nativeUiaUnavailable) return false;
+
+        NativeUiaChannel? channel = _nativeUia;
+        if (channel is null)
+        {
+            channel = NativeUiaChannel.TryCreate();
+            if (channel is null)
+            {
+                _nativeUiaUnavailable = true;
+                return false;
+            }
+            _nativeUia = channel;
+        }
+
+        UiaElement? root = null;
+        try
+        {
+            int hr = channel.Automation.ElementFromHandleBuildCache(
+                window.Handle,
+                channel.RootRequest,
+                out root);
+            if (hr != 0 || root is null) return false;
+        }
+        catch (Exception)
+        {
+            root = null;
+            return false;
+        }
+
+        var priorityQueue = new Queue<NativeNode>();
+        var normalQueue = new Queue<NativeNode>();
+        var rootNode = new NativeNode
+        {
+            Element = root,
+            Depth = 0,
+            RawDepth = 0,
+            ChildrenPreCached = false
+        };
+        root = null; // 所有权移交遍历队列
+        if (HasHintAt(windowClip))
+            priorityQueue.Enqueue(rootNode);
+        else
+            normalQueue.Enqueue(rootNode);
+
+        int visited = 0;
+        int seenHintGeneration = Volatile.Read(ref _hintGeneration);
+        try
+        {
+            while (TryDequeueNative(priorityQueue, normalQueue, ref seenHintGeneration, out NativeNode node))
+            {
+                UiaElement parent = node.Element;
+                try
+                {
+                    if (ct.IsCancellationRequested) return true;
+                    if (output.Count >= MaxCandidatesPerWindow) return true;
+                    if (visited >= MaxVisitedNodes) return true;
+                    if (stopwatch.ElapsedMilliseconds >= budgetMs) return true;
+
+                    int depth = node.Depth;
+                    int rawDepth = node.RawDepth;
+                    visited++;
+                    if (depth >= MaxDepth) continue;
+
+                    UiaElementArray? childrenArray = null;
+                    try
+                    {
+                        int hr = parent.FindAllBuildCache(
+                            TreeScopeChildren,
+                            channel.Condition,
+                            channel.ChildrenRequest,
+                            out childrenArray);
+                        if (hr != 0 || childrenArray is null)
+                        {
+                            childrenArray = null;
+                        }
+                    }
+                    catch (Exception)
+                    {
+                        childrenArray = null;
+                    }
+
+                    if (childrenArray is null) continue;
+
+                    try
+                    {
+                        int count = 0;
+                        if (childrenArray.get_Length(out count) != 0) count = 0;
+
+                        for (int i = 0; i < count; i++)
+                        {
+                            if (ct.IsCancellationRequested) return true;
+                            if (output.Count >= MaxCandidatesPerWindow) return true;
+                            if (stopwatch.ElapsedMilliseconds >= budgetMs) return true;
+
+                            UiaElement? child = null;
+                            try
+                            {
+                                if (childrenArray.GetElement(i, out child) != 0 || child is null) continue;
+                            }
+                            catch (Exception)
+                            {
+                                continue;
+                            }
+
+                            bool enqueued = false;
+                            try
+                            {
+                                int controlTypeId;
+                                int offscreenValue;
+                                NativeRect nativeRect;
+                                int h1 = child.get_CachedControlType(out controlTypeId);
+                                if (h1 != 0) continue;
+                                int h2 = child.get_CachedIsOffscreen(out offscreenValue);
+                                if (h2 != 0) continue;
+                                int h3 = child.get_CachedBoundingRectangle(out nativeRect);
+                                if (h3 != 0) continue;
+
+                                string controlTypeName = MapControlTypeName(controlTypeId);
+                                bool validRect = TryToPhysicalRect(nativeRect, out PhysicalRect bounds);
+                                bool intersectsWindow = validRect && !bounds.Intersect(windowClip).IsEmpty;
+
+                                // 剪枝：有效矩形与窗口裁剪区完全不相交，不可能是窗口壳层，也不再展开。
+                                if (validRect && !intersectsWindow) continue;
+
+                                bool isOffscreen = offscreenValue != 0;
+                                PhysicalRect clipped = intersectsWindow ? bounds.Intersect(windowClip) : default;
+                                bool isWindowShell = intersectsWindow && AreNearCoincident(clipped, windowClip);
+                                bool skippedControlType = IsSkippedControlType(controlTypeName);
+                                int childDepth = depth + 1;
+
+                                if (!isOffscreen && !skippedControlType && validRect && !isWindowShell)
+                                {
+                                    if (!clipped.IsEmpty && PassesSizeGate(clipped))
+                                    {
+                                        SnapElementKind kind = IsContainerControlType(controlTypeName)
+                                            ? SnapElementKind.Container
+                                            : SnapElementKind.Element;
+                                        output.Add(new SnapElementCandidate(
+                                            clipped,
+                                            window.Handle,
+                                            kind,
+                                            childDepth,
+                                            string.Empty,
+                                            controlTypeName));
+                                        if (output.Count >= MaxCandidatesPerWindow) return true;
+                                    }
+                                }
+
+                                int nextDepth = isWindowShell ? depth : childDepth;
+                                if (nextDepth < MaxDepth &&
+                                    rawDepth + 1 < MaxTraversalDepth &&
+                                    visited + priorityQueue.Count + normalQueue.Count < MaxVisitedNodes)
+                                {
+                                    var childNode = new NativeNode
+                                    {
+                                        Element = child,
+                                        Depth = nextDepth,
+                                        RawDepth = rawDepth + 1,
+                                        ChildrenPreCached = false,
+                                        Bounds = bounds,
+                                        HasBounds = validRect
+                                    };
+                                    if (validRect && HasHintAt(bounds))
+                                        priorityQueue.Enqueue(childNode);
+                                    else
+                                        normalQueue.Enqueue(childNode);
+                                    enqueued = true;
+                                }
+                            }
+                            catch (Exception)
+                            {
+                                enqueued = false;
+                            }
+                            finally
+                            {
+                                if (!enqueued) ReleaseComQuietly(child);
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        ReleaseComQuietly(childrenArray);
+                    }
+                }
+                finally
+                {
+                    ReleaseComQuietly(parent);
+                }
+            }
+        }
+        finally
+        {
+            DrainNativeQueue(priorityQueue);
+            DrainNativeQueue(normalQueue);
+            ReleaseComQuietly(root);
+        }
+
+        return true;
+    }
+
+    private static bool TryToPhysicalRect(NativeRect rect, out PhysicalRect bounds)
+    {
+        bounds = default;
+        if (rect.Right <= rect.Left || rect.Bottom <= rect.Top) return false;
+
+        double left = Math.Clamp((double)rect.Left, -CoordLimit, CoordLimit);
+        double top = Math.Clamp((double)rect.Top, -CoordLimit, CoordLimit);
+        double right = Math.Clamp((double)rect.Right, -CoordLimit, CoordLimit);
+        double bottom = Math.Clamp((double)rect.Bottom, -CoordLimit, CoordLimit);
+
+        int il = (int)Math.Round(left, MidpointRounding.AwayFromZero);
+        int it = (int)Math.Round(top, MidpointRounding.AwayFromZero);
+        int ir = (int)Math.Round(right, MidpointRounding.AwayFromZero);
+        int ib = (int)Math.Round(bottom, MidpointRounding.AwayFromZero);
+        if (ir <= il || ib <= it) return false;
+
+        bounds = PhysicalRect.FromEdges(il, it, ir, ib);
+        return !bounds.IsEmpty;
+    }
+
+    private static string MapControlTypeName(int controlTypeId) => controlTypeId switch
+    {
+        50000 => "Button",
+        50001 => "Calendar",
+        50002 => "CheckBox",
+        50003 => "ComboBox",
+        50004 => "Edit",
+        50005 => "Hyperlink",
+        50006 => "Image",
+        50007 => "ListItem",
+        50008 => "List",
+        50009 => "Menu",
+        50010 => "MenuBar",
+        50011 => "MenuItem",
+        50012 => "ProgressBar",
+        50013 => "RadioButton",
+        50014 => "ScrollBar",
+        50015 => "Slider",
+        50016 => "Spinner",
+        50017 => "StatusBar",
+        50018 => "Tab",
+        50019 => "TabItem",
+        50020 => "Text",
+        50021 => "ToolBar",
+        50022 => "ToolTip",
+        50023 => "Tree",
+        50024 => "TreeItem",
+        50025 => "Custom",
+        50026 => "Group",
+        50027 => "Thumb",
+        50028 => "DataGrid",
+        50029 => "DataItem",
+        50030 => "Document",
+        50031 => "SplitButton",
+        50032 => "Window",
+        50033 => "Pane",
+        50034 => "Header",
+        50035 => "HeaderItem",
+        50036 => "Table",
+        50037 => "TitleBar",
+        50038 => "Separator",
+        50039 => "SemanticZoom",
+        50040 => "AppBar",
+        _ => string.Empty
+    };
 
     private static bool TryToPhysicalRect(System.Windows.Rect rect, out PhysicalRect physical)
     {
@@ -1173,23 +2094,52 @@ public sealed class UIElementSnapshotSession : IDisposable
         // 语义更明确者排在前面，后续近重合项被吸收。
         ordered.Sort(CompareCandidateSpecificity);
 
+        // 空间网格桶：近重合判定阈值 EdgeTolerance（每边），cell 边长取 EdgeTolerance + 1，
+        // 只需检查自身及相邻 8 个桶即可覆盖所有可能近重合的候选，O(N) 取代 O(N²)。
+        const int shift = 2; // 2^2 == 4 == EdgeTolerance + 1
+        var buckets = new Dictionary<long, List<SnapElementCandidate>>(Math.Max(16, ordered.Count / 2));
         var result = new List<SnapElementCandidate>(ordered.Count);
         for (int i = 0; i < ordered.Count; i++)
         {
             SnapElementCandidate candidate = ordered[i];
+            PhysicalRect bounds = candidate.PhysicalBounds;
+            long bx = bounds.Left >> shift;
+            long by = bounds.Top >> shift;
+
             bool merged = false;
-            for (int j = 0; j < result.Count; j++)
+            for (long dx = -1; dx <= 1 && !merged; dx++)
             {
-                if (AreNearCoincident(candidate.PhysicalBounds, result[j].PhysicalBounds))
+                for (long dy = -1; dy <= 1 && !merged; dy++)
                 {
-                    merged = true;
-                    break;
+                    if (!buckets.TryGetValue((((bx + dx) << 32)) | (uint)(by + dy), out List<SnapElementCandidate>? bucket))
+                        continue;
+                    for (int k = 0; k < bucket.Count; k++)
+                    {
+                        if (AreNearCoincident(bounds, bucket[k].PhysicalBounds))
+                        {
+                            merged = true;
+                            break;
+                        }
+                    }
                 }
             }
-            if (!merged) result.Add(candidate);
+            if (merged) continue;
+
+            result.Add(candidate);
+            long ownKey = (bx << 32) | (uint)by;
+            if (!buckets.TryGetValue(ownKey, out List<SnapElementCandidate>? ownBucket))
+            {
+                ownBucket = new List<SnapElementCandidate>(4);
+                buckets[ownKey] = ownBucket;
+            }
+            ownBucket.Add(candidate);
         }
 
-        return result.Count == 0 ? Array.Empty<SnapElementCandidate>() : result;
+        if (result.Count == 0) return Array.Empty<SnapElementCandidate>();
+
+        // 入库前预排序：查询热路径直接线性扫描，不再每帧分配列表与排序。
+        result.Sort(CompareHitsByArea);
+        return result;
     }
 
     private static int CompareCandidateSpecificity(SnapElementCandidate a, SnapElementCandidate b)

@@ -428,12 +428,13 @@ internal static partial class Program
                 Color iconColor = ResourceBrush("IconBrush").Color;
                 Color accent = ResourceBrush("AccentBrush").Color;
                 Color accentTint = ResourceBrush("AccentTintBrush").Color;
-                Color bgExpected = bar.IsDarkTheme ? Color.FromArgb(0xEE, 0x1B, 0x1F, 0x26) : Color.FromArgb(0xF5, 0xFF, 0xFF, 0xFF);
-                Color iconExpected = bar.IsDarkTheme ? Color.FromRgb(0xF2, 0xF4, 0xF8) : Color.FromRgb(0x1F, 0x23, 0x29);
-                Color tintExpected = bar.IsDarkTheme ? Color.FromArgb(0x2E, 0x12, 0xB7, 0xF5) : Color.FromArgb(0x1F, 0x12, 0xB7, 0xF5);
+                ThemeTokens tokens = ThemePalette.Get(bar.IsDarkTheme);
+                Color bgExpected = tokens.OverlaySurface;
+                Color iconExpected = tokens.TextPrimary;
+                Color tintExpected = tokens.AccentSubtle;
                 Assert(ResourceBrush("BarBackgroundBrush").Color == bgExpected, $"{context}: BarBackgroundBrush mismatch theme={bar.IsDarkTheme}");
                 Assert(iconColor == iconExpected, $"{context}: IconBrush color expected {iconExpected}, got {iconColor}");
-                Assert(accent == Color.FromRgb(0x12, 0xB7, 0xF5) && accentTint == tintExpected, $"{context}: accent/tint resource mismatch actual accent={accent} (A{accent.A} R{accent.R} G{accent.G} B{accent.B}) tint={accentTint} (A{accentTint.A} R{accentTint.R} G{accentTint.G} B{accentTint.B}) expected tint={tintExpected} (A{tintExpected.A} R{tintExpected.R} G{tintExpected.G} B{tintExpected.B})");
+                Assert(accent == tokens.Accent && accentTint == tintExpected, $"{context}: accent/tint resource mismatch actual accent={accent} (A{accent.A} R{accent.R} G{accent.G} B{accent.B}) tint={accentTint} (A{accentTint.A} R{accentTint.R} G{accentTint.G} B{accentTint.B}) expected accent={tokens.Accent} tint={tintExpected} (A{tintExpected.A} R{tintExpected.R} G{tintExpected.G} B{tintExpected.B})");
                 Assert(toolButtons.ContainsKey(bar.ActiveTool), $"{context}: active tool is not a supported preset ({bar.ActiveTool})");
                 foreach (var pair in toolButtons)
                 {
@@ -471,7 +472,7 @@ internal static partial class Program
                 Assert(Math.Abs(bar.RedoButton.Opacity - (bar.CanRedo ? 1.0 : 0.36)) < 1e-6, $"{context}: RedoButton.Opacity mismatch");
             }
 
-            Color darkIcon = Color.FromRgb(0xF2, 0xF4, 0xF8);
+            Color darkIcon = ThemePalette.Get(true).TextPrimary;
             foreach (bool dark in new[] { false, true, false, true, true, false, true })
             {
                 bar.ApplyTheme(dark);

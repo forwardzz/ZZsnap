@@ -1,5 +1,9 @@
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
+using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using ZZsnap.Models;
@@ -26,6 +30,7 @@ public sealed class WindowsOcrService : IOcrService
     private const int RpcEChangedMode = unchecked((int)0x80010106);
     private const int DefaultMaxImageDimension = 2600;
     private const int OcrTimeoutMilliseconds = 30000;
+    private const long LanguageCacheTtlMilliseconds = 60000;
 
     // Windows.Graphics.Imaging 枚举值（windows.graphics.imaging.h）。
     private const int BitmapPixelFormatBgra8 = 87;
@@ -58,6 +63,7 @@ public sealed class WindowsOcrService : IOcrService
     private const int SlotOcrWordText = 7;
     private const int SlotVectorViewGetAt = 6;
     private const int SlotVectorViewSize = 7;
+    private const int SlotAsyncOperationPutCompleted = 6;
     private const int SlotAsyncOperationGetResults = 8;
     private const int SlotAsyncInfoStatus = 7;
     private const int SlotAsyncInfoErrorCode = 8;
@@ -82,8 +88,27 @@ public sealed class WindowsOcrService : IOcrService
     private static readonly Guid IidOcrEngineStatics = new("5bffa85a-3384-3540-9940-699120d428a8");
     private static readonly Guid IidSoftwareBitmapFactory = new("c99feb69-2d62-4d47-a6b3-4fdb6a07fdf8");
     private static readonly Guid IidLanguageFactory = new("9b0252ac-0c27-44f8-b792-9793fb66c63e");
+    // Windows.Foundation.IAsyncOperationCompletedHandler<Windows.Media.Ocr.OcrResult>
+    // 参数化接口 IID 按 WinRT pinterface 规则由 cppwinrt guid_of 核对。
+    private static readonly Guid IidAsyncOperationCompletedHandlerOcrResult = new("989c1371-444a-5e7e-b197-9eaaf9d2829a");
+    private static readonly Guid IidIUnknown = new("00000000-0000-0000-c000-000000000046");
+    private static readonly Guid IidIAgileObject = new("94ea2b94-e9cc-49e0-c0ff-ee64ca8f5b90");
 
     private static int _liveComRefCount;
+    private static readonly Lazy<int> s_maxImageDimension = new(ReadMaxImageDimensionCore);
+    private static readonly object s_languageCacheGate = new();
+    private static IReadOnlyList<OcrLanguageOption>? s_languageCache;
+    private static long s_languageCacheExpiresAt;
+    private static readonly Vector256<byte> s_bgraAlphaMask256 = Vector256.Create(
+        (byte)0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255,
+        0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255);
+    private static readonly Vector256<byte> s_bgraAlphaShuffle256 = Vector256.Create(
+        (byte)3, 3, 3, 3, 7, 7, 7, 7, 11, 11, 11, 11, 15, 15, 15, 15,
+        3, 3, 3, 3, 7, 7, 7, 7, 11, 11, 11, 11, 15, 15, 15, 15);
+    private static readonly Vector128<byte> s_bgraAlphaMask128 = Vector128.Create(
+        (byte)0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255);
+    private static readonly Vector128<byte> s_bgraAlphaShuffle128 = Vector128.Create(
+        (byte)3, 3, 3, 3, 7, 7, 7, 7, 11, 11, 11, 11, 15, 15, 15, 15);
 
     /// <summary>当前仍存活的 WinRT/COM 接口指针数量；单次枚举或识别完成后必须归零。</summary>
     internal static int LiveComRefCount => Volatile.Read(ref _liveComRefCount);
@@ -112,24 +137,40 @@ public sealed class WindowsOcrService : IOcrService
     {
         try
         {
-            using var apartment = EnterApartment();
-            using var bag = new ComBag();
-            IntPtr statics = GetActivationFactory(OcrEngineClassName, IidOcrEngineStatics, bag);
-            var languages = EnumerateRecognizerLanguages(statics, bag);
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var options = new List<OcrLanguageOption>(languages.Count);
-            foreach (RecognizedLanguage language in languages)
+            lock (s_languageCacheGate)
             {
-                if (string.IsNullOrWhiteSpace(language.Tag)) continue;
-                if (!seen.Add(language.Tag)) continue;
-                options.Add(new OcrLanguageOption(language.Tag, language.DisplayName));
+                long now = Environment.TickCount64;
+                if (s_languageCache is not null && now < s_languageCacheExpiresAt)
+                    return s_languageCache;
+
+                IReadOnlyList<OcrLanguageOption> options = EnumerateAvailableLanguagesCore();
+                if (options.Count == 0) return Array.Empty<OcrLanguageOption>();
+                s_languageCache = options;
+                s_languageCacheExpiresAt = now + LanguageCacheTtlMilliseconds;
+                return options;
             }
-            return options.OrderBy(o => LanguagePriority(o.LanguageTag)).ToList();
         }
         catch
         {
             return Array.Empty<OcrLanguageOption>();
         }
+    }
+
+    private static IReadOnlyList<OcrLanguageOption> EnumerateAvailableLanguagesCore()
+    {
+        using var apartment = EnterApartment();
+        using var bag = new ComBag();
+        IntPtr statics = GetActivationFactory(OcrEngineClassName, IidOcrEngineStatics, bag);
+        var languages = EnumerateRecognizerLanguages(statics, bag);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var options = new List<OcrLanguageOption>(languages.Count);
+        foreach (RecognizedLanguage language in languages)
+        {
+            if (string.IsNullOrWhiteSpace(language.Tag)) continue;
+            if (!seen.Add(language.Tag)) continue;
+            options.Add(new OcrLanguageOption(language.Tag, language.DisplayName));
+        }
+        return options.OrderBy(o => LanguagePriority(o.LanguageTag)).ToArray();
     }
 
     public async Task<OcrRecognitionResult> RecognizeAsync(BitmapSource image, string? preferredLanguageTag = null, CancellationToken cancellationToken = default)
@@ -162,6 +203,28 @@ public sealed class WindowsOcrService : IOcrService
             return CreateFailure("OCR 识别已取消。", stopwatch);
         }
 
+        if (image.IsFrozen)
+        {
+            try
+            {
+                return await Task.Run(() => RecognizeFrozenImage(
+                    image,
+                    sourceWidth,
+                    sourceHeight,
+                    preferredLanguageTag,
+                    cancellationToken,
+                    stopwatch)).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return CreateFailure("OCR 识别已取消。", stopwatch);
+            }
+            catch (Exception ex)
+            {
+                return CreateFailure($"OCR 识别失败：{ex.Message}", stopwatch);
+            }
+        }
+
         byte[] pixels;
         int ocrWidth;
         int ocrHeight;
@@ -178,6 +241,7 @@ public sealed class WindowsOcrService : IOcrService
         try
         {
             return await Task.Run(() => RecognizeCore(
+                null,
                 pixels,
                 sourceWidth,
                 sourceHeight,
@@ -197,6 +261,91 @@ public sealed class WindowsOcrService : IOcrService
         }
     }
 
+    private static OcrRecognitionResult RecognizeFrozenImage(
+        BitmapSource image,
+        int sourceWidth,
+        int sourceHeight,
+        string? preferredLanguageTag,
+        CancellationToken cancellationToken,
+        Stopwatch stopwatch)
+    {
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return CreateFailure("OCR 识别已取消。", stopwatch);
+        }
+
+        BitmapSource prepared;
+        int ocrWidth;
+        int ocrHeight;
+        try
+        {
+            int maxImageDimension = ReadMaxImageDimension();
+            prepared = PrepareBitmapSourceForDirectWrite(
+                image,
+                sourceWidth,
+                sourceHeight,
+                maxImageDimension,
+                out ocrWidth,
+                out ocrHeight);
+        }
+        catch (OperationCanceledException)
+        {
+            return CreateFailure("OCR 识别已取消。", stopwatch);
+        }
+        catch (Exception ex)
+        {
+            return CreateFailure($"图像预处理失败：{ex.Message}", stopwatch);
+        }
+
+        return RecognizeCore(
+            prepared,
+            null,
+            sourceWidth,
+            sourceHeight,
+            ocrWidth,
+            ocrHeight,
+            preferredLanguageTag,
+            cancellationToken,
+            stopwatch);
+    }
+
+    private static BitmapSource PrepareBitmapSourceForDirectWrite(
+        BitmapSource image,
+        int sourceWidth,
+        int sourceHeight,
+        int maxImageDimension,
+        out int ocrWidth,
+        out int ocrHeight)
+    {
+        BitmapSource source = image;
+        bool isStandardFormat = image.Format == PixelFormats.Pbgra32
+            || image.Format == PixelFormats.Bgra32
+            || image.Format == PixelFormats.Bgr32;
+        bool needsScale = sourceWidth > maxImageDimension || sourceHeight > maxImageDimension;
+
+        // Bgra32 缩放前先转 Pbgra32，保持与旧预处理路径一致的预乘插值语义。
+        if (!isStandardFormat || (needsScale && image.Format == PixelFormats.Bgra32))
+        {
+            var converted = new FormatConvertedBitmap(image, PixelFormats.Pbgra32, null, 0.0);
+            if (converted.CanFreeze) converted.Freeze();
+            source = converted;
+        }
+
+        if (needsScale)
+        {
+            double scale = maxImageDimension / (double)Math.Max(sourceWidth, sourceHeight);
+            if (!(scale > 0.0 && scale < 1.0)) scale = 1.0;
+            var transformed = new TransformedBitmap(source, new ScaleTransform(scale, scale));
+            if (transformed.CanFreeze) transformed.Freeze();
+            source = transformed;
+        }
+
+        ocrWidth = source.PixelWidth;
+        ocrHeight = source.PixelHeight;
+        if (ocrWidth <= 0 || ocrHeight <= 0) throw new InvalidOperationException("缩放后的图像尺寸无效。");
+        return source;
+    }
+
     private static OcrRecognitionResult CreateFailure(string message, Stopwatch stopwatch)
     {
         return new OcrRecognitionResult(
@@ -211,6 +360,11 @@ public sealed class WindowsOcrService : IOcrService
     }
 
     private static unsafe int ReadMaxImageDimension()
+    {
+        return s_maxImageDimension.Value;
+    }
+
+    private static unsafe int ReadMaxImageDimensionCore()
     {
         try
         {
@@ -281,25 +435,195 @@ public sealed class WindowsOcrService : IOcrService
     internal static void FlattenPremultipliedBgraOnWhite(byte[] pixels)
     {
         ArgumentNullException.ThrowIfNull(pixels);
-        int opaqueLength = pixels.Length - (pixels.Length % 4);
-        for (int i = 0; i < opaqueLength; i += 4)
+        int pixelCount = pixels.Length / 4;
+        if (pixelCount == 0) return;
+        unsafe
         {
-            int alpha = pixels[i + 3];
-            if (alpha == 255)
-                continue;
-            int inverseAlpha = 255 - alpha;
-            int blue = pixels[i] + inverseAlpha;
-            int green = pixels[i + 1] + inverseAlpha;
-            int red = pixels[i + 2] + inverseAlpha;
-            pixels[i] = (byte)(blue > 255 ? 255 : blue);
-            pixels[i + 1] = (byte)(green > 255 ? 255 : green);
-            pixels[i + 2] = (byte)(red > 255 ? 255 : red);
-            pixels[i + 3] = 255;
+            fixed (byte* basePtr = pixels)
+            {
+                FlattenPremultipliedBgraOnWhite(basePtr, pixelCount, 1, pixelCount * 4);
+            }
         }
     }
 
+    internal static unsafe void FlattenPremultipliedBgraOnWhite(byte* basePtr, int width, int height, int stride)
+    {
+        if (basePtr == null) throw new ArgumentNullException(nameof(basePtr));
+        int rowBytes = ValidatePixelBuffer(width, height, stride);
+        if (rowBytes == 0) return;
+
+        if (Avx2.IsSupported)
+        {
+            Vector256<byte> allOnes = Vector256.Create((byte)255);
+            for (int y = 0; y < height; y++)
+            {
+                byte* row = basePtr + (long)y * stride;
+                int i = 0;
+                for (; i <= rowBytes - 32; i += 32)
+                {
+                    Vector256<byte> pixels = Vector256.Load(row + i);
+                    // Alpha 掩码保留 8 个像素的 A 通道：相等位全为 1 表示 8 个像素全部不透明，无需写回。
+                    Vector256<byte> masked = Avx2.And(pixels, s_bgraAlphaMask256);
+                    if (Vector256.Equals(masked, s_bgraAlphaMask256).ExtractMostSignificantBits() == uint.MaxValue)
+                        continue;
+
+                    Vector256<byte> alpha = Avx2.Shuffle(pixels, s_bgraAlphaShuffle256);
+                    Vector256<byte> inverseAlpha = Avx2.Subtract(allOnes, alpha);
+                    Vector256.Store(Avx2.AddSaturate(pixels, inverseAlpha), row + i);
+                }
+                FlattenPremultipliedBgraTail(row, i, rowBytes);
+            }
+            return;
+        }
+
+        if (Ssse3.IsSupported)
+        {
+            Vector128<byte> allOnes = Vector128.Create((byte)255);
+            for (int y = 0; y < height; y++)
+            {
+                byte* row = basePtr + (long)y * stride;
+                int i = 0;
+                for (; i <= rowBytes - 16; i += 16)
+                {
+                    Vector128<byte> pixels = Vector128.Load(row + i);
+                    Vector128<byte> masked = Sse2.And(pixels, s_bgraAlphaMask128);
+                    if (Vector128.Equals(masked, s_bgraAlphaMask128).ExtractMostSignificantBits() == 0xFFFFu)
+                        continue;
+
+                    Vector128<byte> alpha = Ssse3.Shuffle(pixels, s_bgraAlphaShuffle128);
+                    Vector128<byte> inverseAlpha = Sse2.Subtract(allOnes, alpha);
+                    Vector128.Store(Sse2.AddSaturate(pixels, inverseAlpha), row + i);
+                }
+                FlattenPremultipliedBgraTail(row, i, rowBytes);
+            }
+            return;
+        }
+
+        for (int y = 0; y < height; y++)
+        {
+            FlattenPremultipliedBgraTail(basePtr + (long)y * stride, 0, rowBytes);
+        }
+    }
+
+    private static unsafe void FlattenPremultipliedBgraTail(byte* row, int start, int rowBytes)
+    {
+        for (int i = start; i <= rowBytes - 4; i += 4)
+        {
+            int alpha = row[i + 3];
+            if (alpha == 255) continue;
+            int inverseAlpha = 255 - alpha;
+            int blue = row[i] + inverseAlpha;
+            int green = row[i + 1] + inverseAlpha;
+            int red = row[i + 2] + inverseAlpha;
+            row[i] = (byte)(blue > 255 ? 255 : blue);
+            row[i + 1] = (byte)(green > 255 ? 255 : green);
+            row[i + 2] = (byte)(red > 255 ? 255 : red);
+            row[i + 3] = 255;
+        }
+    }
+
+    internal static void MakeOpaqueAlpha(byte[] pixels)
+    {
+        ArgumentNullException.ThrowIfNull(pixels);
+        int pixelCount = pixels.Length / 4;
+        if (pixelCount == 0) return;
+        unsafe
+        {
+            fixed (byte* basePtr = pixels)
+            {
+                MakeOpaqueAlpha(basePtr, pixelCount, 1, pixelCount * 4);
+            }
+        }
+    }
+
+    internal static unsafe void MakeOpaqueAlpha(byte* basePtr, int width, int height, int stride)
+    {
+        if (basePtr == null) throw new ArgumentNullException(nameof(basePtr));
+        int rowBytes = ValidatePixelBuffer(width, height, stride);
+        if (rowBytes == 0) return;
+
+        if (Avx2.IsSupported)
+        {
+            Vector256<byte> alphaMask = s_bgraAlphaMask256;
+            for (int y = 0; y < height; y++)
+            {
+                byte* row = basePtr + (long)y * stride;
+                int i = 0;
+                for (; i <= rowBytes - 32; i += 32)
+                {
+                    Vector256<byte> pixels = Vector256.Load(row + i);
+                    Vector256.Store(Avx2.Or(pixels, alphaMask), row + i);
+                }
+                for (; i <= rowBytes - 4; i += 4) row[i + 3] = 255;
+            }
+            return;
+        }
+
+        if (Sse2.IsSupported)
+        {
+            Vector128<byte> alphaMask = s_bgraAlphaMask128;
+            for (int y = 0; y < height; y++)
+            {
+                byte* row = basePtr + (long)y * stride;
+                int i = 0;
+                for (; i <= rowBytes - 16; i += 16)
+                {
+                    Vector128<byte> pixels = Vector128.Load(row + i);
+                    Vector128.Store(Sse2.Or(pixels, alphaMask), row + i);
+                }
+                for (; i <= rowBytes - 4; i += 4) row[i + 3] = 255;
+            }
+            return;
+        }
+
+        for (int y = 0; y < height; y++)
+        {
+            byte* row = basePtr + (long)y * stride;
+            for (int i = 0; i <= rowBytes - 4; i += 4) row[i + 3] = 255;
+        }
+    }
+
+    private static unsafe void FlattenStraightBgraOnWhite(byte* basePtr, int width, int height, int stride)
+    {
+        int rowBytes = ValidatePixelBuffer(width, height, stride);
+        if (rowBytes == 0) return;
+        for (int y = 0; y < height; y++)
+        {
+            byte* row = basePtr + (long)y * stride;
+            for (int i = 0; i <= rowBytes - 4; i += 4)
+            {
+                int alpha = row[i + 3];
+                if (alpha == 255) continue;
+                if (alpha == 0)
+                {
+                    row[i] = 255;
+                    row[i + 1] = 255;
+                    row[i + 2] = 255;
+                    row[i + 3] = 255;
+                    continue;
+                }
+                int inverseAlpha = 255 - alpha;
+                row[i] = (byte)((row[i] * alpha + 255 * inverseAlpha + 127) / 255);
+                row[i + 1] = (byte)((row[i + 1] * alpha + 255 * inverseAlpha + 127) / 255);
+                row[i + 2] = (byte)((row[i + 2] * alpha + 255 * inverseAlpha + 127) / 255);
+                row[i + 3] = 255;
+            }
+        }
+    }
+
+    private static int ValidatePixelBuffer(int width, int height, int stride)
+    {
+        if (width <= 0 || height <= 0) return 0;
+        long rowBytesLong = (long)width * 4;
+        if (rowBytesLong > int.MaxValue) throw new ArgumentOutOfRangeException(nameof(width));
+        int rowBytes = (int)rowBytesLong;
+        if (stride < rowBytes) throw new ArgumentOutOfRangeException(nameof(stride));
+        return rowBytes;
+    }
+
     private static unsafe OcrRecognitionResult RecognizeCore(
-        byte[] pixels,
+        BitmapSource? directSource,
+        byte[]? pixels,
         int sourceWidth,
         int sourceHeight,
         int ocrWidth,
@@ -328,7 +652,9 @@ public sealed class WindowsOcrService : IOcrService
             (string languageTag, string languageDisplayName) = ReadEngineLanguage(engine, bag);
             if (languageTag.Length == 0 && !autoLanguage) languageTag = requestedTag;
 
-            IntPtr bitmap = CreateSoftwareBitmapWithPixels(ocrWidth, ocrHeight, pixels, bag);
+            IntPtr bitmap = directSource is not null
+                ? CreateSoftwareBitmapFromSource(ocrWidth, ocrHeight, directSource, bag)
+                : CreateSoftwareBitmapWithPixels(ocrWidth, ocrHeight, pixels!, bag);
 
             IntPtr asyncOperationRaw = IntPtr.Zero;
             var recognizeAsync = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr*, int>)Vtbl(engine)[SlotOcrEngineRecognizeAsync];
@@ -383,6 +709,132 @@ public sealed class WindowsOcrService : IOcrService
 
     private static unsafe IntPtr CreateSoftwareBitmapWithPixels(int width, int height, byte[] pixels, ComBag bag)
     {
+        ArgumentNullException.ThrowIfNull(pixels);
+        IntPtr bitmap = CreateSoftwareBitmapAndLock(
+            width,
+            height,
+            bag,
+            out IntPtr bitmapBuffer,
+            out IntPtr reference,
+            out IntPtr byteAccess,
+            out byte* destination,
+            out uint capacity,
+            out BitmapPlaneDescription plane);
+
+        try
+        {
+            int sourceStride = checked(width * 4);
+            int copyStride = Math.Min(sourceStride, plane.Stride);
+            if (plane.StartIndex < 0 || copyStride <= 0 || plane.Stride < copyStride)
+            {
+                throw new InvalidOperationException("SoftwareBitmap 平面布局无效。");
+            }
+
+            long requiredBytes = (long)plane.StartIndex + (long)(height - 1) * plane.Stride + copyStride;
+            if (requiredBytes > capacity) throw new InvalidOperationException("SoftwareBitmap 像素缓冲区容量不足。");
+            if ((long)height * sourceStride > pixels.Length) throw new InvalidOperationException("输入像素缓冲区长度不足。");
+
+            fixed (byte* sourceBase = pixels)
+            {
+                byte* destinationBase = destination + plane.StartIndex;
+                for (int y = 0; y < height; y++)
+                {
+                    Buffer.MemoryCopy(
+                        sourceBase + (long)y * sourceStride,
+                        destinationBase + (long)y * plane.Stride,
+                        plane.Stride,
+                        copyStride);
+                }
+            }
+        }
+        finally
+        {
+            // 先释放字节访问接口并关闭引用，再关闭 BitmapBuffer，确保像素解锁刷回 SoftwareBitmap。
+            bag.Release(byteAccess);
+            bag.CloseAndRelease(reference);
+            bag.CloseAndRelease(bitmapBuffer);
+        }
+
+        return bitmap;
+    }
+
+    private static unsafe IntPtr CreateSoftwareBitmapFromSource(int width, int height, BitmapSource source, ComBag bag)
+    {
+        IntPtr bitmap = CreateSoftwareBitmapAndLock(
+            width,
+            height,
+            bag,
+            out IntPtr bitmapBuffer,
+            out IntPtr reference,
+            out IntPtr byteAccess,
+            out byte* destination,
+            out uint capacity,
+            out BitmapPlaneDescription plane);
+
+        try
+        {
+            int sourceStride = checked(width * 4);
+            if (plane.StartIndex < 0 || plane.Stride < sourceStride || plane.Stride <= 0)
+            {
+                throw new InvalidOperationException("SoftwareBitmap 平面布局无效。");
+            }
+
+            long requiredBytes = (long)plane.StartIndex + (long)height * plane.Stride;
+            if (requiredBytes > capacity) throw new InvalidOperationException("SoftwareBitmap 像素缓冲区容量不足。");
+
+            uint writableBytes = capacity - (uint)plane.StartIndex;
+            int copyBufferSize = (int)Math.Min(writableBytes, int.MaxValue);
+            byte* destinationBase = destination + plane.StartIndex;
+
+            // 冻结后的 BitmapSource 可安全地在后台线程把像素直写进 SoftwareBitmap 已锁定缓冲区。
+            source.CopyPixels(Int32Rect.Empty, (IntPtr)destinationBase, copyBufferSize, plane.Stride);
+
+            PixelFormat format = source.Format;
+            if (format == PixelFormats.Pbgra32)
+            {
+                FlattenPremultipliedBgraOnWhite(destinationBase, width, height, plane.Stride);
+            }
+            else if (format == PixelFormats.Bgr32)
+            {
+                MakeOpaqueAlpha(destinationBase, width, height, plane.Stride);
+            }
+            else if (format == PixelFormats.Bgra32)
+            {
+                FlattenStraightBgraOnWhite(destinationBase, width, height, plane.Stride);
+            }
+            else
+            {
+                throw new InvalidOperationException($"不支持的 OCR 像素格式：{format}。");
+            }
+        }
+        finally
+        {
+            bag.Release(byteAccess);
+            bag.CloseAndRelease(reference);
+            bag.CloseAndRelease(bitmapBuffer);
+        }
+
+        return bitmap;
+    }
+
+    private static unsafe IntPtr CreateSoftwareBitmapAndLock(
+        int width,
+        int height,
+        ComBag bag,
+        out IntPtr bitmapBuffer,
+        out IntPtr reference,
+        out IntPtr byteAccess,
+        out byte* destination,
+        out uint capacity,
+        out BitmapPlaneDescription plane)
+    {
+        bitmapBuffer = IntPtr.Zero;
+        reference = IntPtr.Zero;
+        byteAccess = IntPtr.Zero;
+        destination = null;
+        capacity = 0;
+        plane = default;
+
         IntPtr factory = GetActivationFactory(SoftwareBitmapClassName, IidSoftwareBitmapFactory, bag);
         IntPtr bitmapRaw = IntPtr.Zero;
         var createWithAlpha = (delegate* unmanaged[Stdcall]<IntPtr, int, int, int, int, IntPtr*, int>)Vtbl(factory)[SlotSoftwareBitmapFactoryCreateWithAlpha];
@@ -394,62 +846,202 @@ public sealed class WindowsOcrService : IOcrService
         var lockBuffer = (delegate* unmanaged[Stdcall]<IntPtr, int, IntPtr*, int>)Vtbl(bitmap)[SlotSoftwareBitmapLockBuffer];
         ThrowIfFailed(lockBuffer(bitmap, BitmapBufferAccessModeWrite, &bitmapBufferRaw), "锁定 SoftwareBitmap 像素缓冲区");
         if (bitmapBufferRaw == IntPtr.Zero) throw new COMException("锁定 SoftwareBitmap 像素缓冲区失败：返回空指针。");
-        IntPtr bitmapBuffer = bag.Own(bitmapBufferRaw);
+        bitmapBuffer = bag.Own(bitmapBufferRaw);
 
         IntPtr memoryBuffer = QueryInterfaceRequired(bitmapBuffer, IidMemoryBuffer, bag, "获取 IMemoryBuffer");
-        IntPtr referenceRaw = IntPtr.Zero;
-        var createReference = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)Vtbl(memoryBuffer)[SlotMemoryBufferCreateReference];
-        ThrowIfFailed(createReference(memoryBuffer, &referenceRaw), "创建 IMemoryBufferReference");
-        if (referenceRaw == IntPtr.Zero) throw new COMException("创建 IMemoryBufferReference 失败：返回空指针。");
-        IntPtr reference = bag.Own(referenceRaw);
-        IntPtr byteAccess = QueryInterfaceRequired(reference, IidMemoryBufferByteAccess, bag, "获取 IMemoryBufferByteAccess");
-
-        byte* destination = null;
-        uint capacity = 0;
-        var getBuffer = (delegate* unmanaged[Stdcall]<IntPtr, byte**, uint*, int>)Vtbl(byteAccess)[SlotMemoryBufferByteAccessGetBuffer];
-        ThrowIfFailed(getBuffer(byteAccess, &destination, &capacity), "获取像素缓冲区指针");
-        if (destination == null) throw new InvalidOperationException("像素缓冲区指针为空。");
-
-        int planeCount = 0;
-        var getPlaneCount = (delegate* unmanaged[Stdcall]<IntPtr, int*, int>)Vtbl(bitmapBuffer)[SlotBitmapBufferGetPlaneCount];
-        ThrowIfFailed(getPlaneCount(bitmapBuffer, &planeCount), "读取位图平面数量");
-        if (planeCount < 1) throw new InvalidOperationException("SoftwareBitmap 没有可写入的像素平面。");
-
-        BitmapPlaneDescription plane = default;
-        var getPlaneDescription = (delegate* unmanaged[Stdcall]<IntPtr, int, BitmapPlaneDescription*, int>)Vtbl(bitmapBuffer)[SlotBitmapBufferGetPlaneDescription];
-        ThrowIfFailed(getPlaneDescription(bitmapBuffer, 0, &plane), "读取位图平面描述");
-        if (plane.Width < width || plane.Height < height) throw new InvalidOperationException("SoftwareBitmap 平面尺寸小于请求尺寸。");
-
-        int sourceStride = checked(width * 4);
-        int copyStride = Math.Min(sourceStride, plane.Stride);
-        if (plane.StartIndex < 0 || copyStride <= 0 || plane.Stride < copyStride)
+        try
         {
-            throw new InvalidOperationException("SoftwareBitmap 平面布局无效。");
+            IntPtr referenceRaw = IntPtr.Zero;
+            var createReference = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)Vtbl(memoryBuffer)[SlotMemoryBufferCreateReference];
+            ThrowIfFailed(createReference(memoryBuffer, &referenceRaw), "创建 IMemoryBufferReference");
+            if (referenceRaw == IntPtr.Zero) throw new COMException("创建 IMemoryBufferReference 失败：返回空指针。");
+            IntPtr referenceHandle = bag.Own(referenceRaw);
+            reference = referenceHandle;
+            IntPtr byteAccessHandle = QueryInterfaceRequired(referenceHandle, IidMemoryBufferByteAccess, bag, "获取 IMemoryBufferByteAccess");
+            byteAccess = byteAccessHandle;
+
+            byte* destinationPtr = null;
+            uint capacityValue = 0;
+            var getBuffer = (delegate* unmanaged[Stdcall]<IntPtr, byte**, uint*, int>)Vtbl(byteAccessHandle)[SlotMemoryBufferByteAccessGetBuffer];
+            ThrowIfFailed(getBuffer(byteAccessHandle, &destinationPtr, &capacityValue), "获取像素缓冲区指针");
+            if (destinationPtr == null) throw new InvalidOperationException("像素缓冲区指针为空。");
+
+            int planeCount = 0;
+            var getPlaneCount = (delegate* unmanaged[Stdcall]<IntPtr, int*, int>)Vtbl(bitmapBuffer)[SlotBitmapBufferGetPlaneCount];
+            ThrowIfFailed(getPlaneCount(bitmapBuffer, &planeCount), "读取位图平面数量");
+            if (planeCount < 1) throw new InvalidOperationException("SoftwareBitmap 没有可写入的像素平面。");
+
+            BitmapPlaneDescription planeDescription = default;
+            var getPlaneDescription = (delegate* unmanaged[Stdcall]<IntPtr, int, BitmapPlaneDescription*, int>)Vtbl(bitmapBuffer)[SlotBitmapBufferGetPlaneDescription];
+            ThrowIfFailed(getPlaneDescription(bitmapBuffer, 0, &planeDescription), "读取位图平面描述");
+            if (planeDescription.Width < width || planeDescription.Height < height) throw new InvalidOperationException("SoftwareBitmap 平面尺寸小于请求尺寸。");
+
+            destination = destinationPtr;
+            capacity = capacityValue;
+            plane = planeDescription;
+        }
+        finally
+        {
+            bag.Release(memoryBuffer);
         }
 
-        long requiredBytes = (long)plane.StartIndex + (long)(height - 1) * plane.Stride + copyStride;
-        if (requiredBytes > capacity) throw new InvalidOperationException("SoftwareBitmap 像素缓冲区容量不足。");
-        if ((long)height * sourceStride > pixels.Length) throw new InvalidOperationException("输入像素缓冲区长度不足。");
+        return bitmap;
+    }
 
-        fixed (byte* sourceBase = pixels)
+    private sealed class OcrCancelContext
+    {
+        private readonly IntPtr _asyncInfo;
+        private readonly IntPtr _cancelAddress;
+        private readonly ManualResetEventSlim _completed;
+        private int _canceled;
+
+        public OcrCancelContext(IntPtr asyncInfo, IntPtr cancelAddress, ManualResetEventSlim completed)
         {
-            byte* destinationBase = destination + plane.StartIndex;
-            for (int y = 0; y < height; y++)
+            _asyncInfo = asyncInfo;
+            _cancelAddress = cancelAddress;
+            _completed = completed;
+        }
+
+        public bool IsCanceled => Volatile.Read(ref _canceled) != 0;
+
+        public unsafe void CancelOnce()
+        {
+            if (Interlocked.Exchange(ref _canceled, 1) != 0) return;
+            try
             {
-                Buffer.MemoryCopy(
-                    sourceBase + (long)y * sourceStride,
-                    destinationBase + (long)y * plane.Stride,
-                    plane.Stride,
-                    copyStride);
+                if (_cancelAddress != IntPtr.Zero)
+                {
+                    var cancel = (delegate* unmanaged[Stdcall]<IntPtr, int>)_cancelAddress;
+                    _ = cancel(_asyncInfo);
+                }
+            }
+            catch
+            {
+                // 取消是尽力而为，等待循环仍会继续观察异步状态或超时。
+            }
+            finally
+            {
+                try { _completed.Set(); }
+                catch (ObjectDisposedException) { }
+            }
+        }
+    }
+
+    /// <summary>
+    /// 手写 WinRT IAsyncOperationCompletedHandler&lt;OcrResult&gt; 原生 COM 对象：
+    /// WinRT 委托在 ABI 层仅继承 IUnknown，vtable 为 QI/AddRef/Release/Invoke 四槽
+    /// （见 Windows SDK windows.foundation.collections.h 的 IAsyncOperationCompletedHandler_impl），
+    /// Invoke 位于槽位 3；触发时唤醒等待事件。
+    /// </summary>
+    private static class OcrCompletionHandler
+    {
+        private const int VtableLength = 4;
+        private const int SlotInvoke = 3;
+        private static readonly int RefCountOffset = IntPtr.Size * 2;
+        private static readonly int NativeSize = IntPtr.Size * 2 + sizeof(int);
+        private static readonly IntPtr Vtable = CreateVtable();
+
+        public static IntPtr Create(ManualResetEventSlim completed)
+        {
+            GCHandle handle = GCHandle.Alloc(completed, GCHandleType.Normal);
+            unsafe
+            {
+                byte* raw = (byte*)NativeMemory.Alloc((nuint)NativeSize);
+                *(IntPtr*)raw = Vtable;
+                *(IntPtr*)(raw + IntPtr.Size) = GCHandle.ToIntPtr(handle);
+                *(int*)(raw + RefCountOffset) = 1;
+                return (IntPtr)raw;
             }
         }
 
-        // 先释放字节访问接口并关闭引用，再关闭 BitmapBuffer，确保像素解锁刷回 SoftwareBitmap。
-        bag.Release(byteAccess);
-        bag.CloseAndRelease(reference);
-        bag.CloseAndRelease(bitmapBuffer);
-        bag.Release(memoryBuffer);
-        return bitmap;
+        public static void Release(IntPtr handler)
+        {
+            if (handler == IntPtr.Zero) return;
+            _ = ReleaseCore(handler);
+        }
+
+        private static unsafe int AddRefCore(IntPtr thisPtr)
+        {
+            return Interlocked.Increment(ref *(int*)((byte*)thisPtr + RefCountOffset));
+        }
+
+        private static unsafe int ReleaseCore(IntPtr thisPtr)
+        {
+            int remaining = Interlocked.Decrement(ref *(int*)((byte*)thisPtr + RefCountOffset));
+            if (remaining == 0)
+            {
+                IntPtr handlePtr = *(IntPtr*)((byte*)thisPtr + IntPtr.Size);
+                if (handlePtr != IntPtr.Zero)
+                {
+                    try { GCHandle.FromIntPtr(handlePtr).Free(); }
+                    catch { }
+                }
+                NativeMemory.Free((void*)thisPtr);
+            }
+            return remaining;
+        }
+
+        private static unsafe IntPtr CreateVtable()
+        {
+            IntPtr* table = (IntPtr*)NativeMemory.Alloc((nuint)VtableLength, (nuint)IntPtr.Size);
+            table[0] = (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, Guid*, IntPtr*, int>)&QueryInterfaceCallback;
+            table[1] = (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, uint>)&AddRefCallback;
+            table[2] = (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, uint>)&ReleaseCallback;
+            table[SlotInvoke] = (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int, int>)&InvokeCallback;
+            return (IntPtr)table;
+        }
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+        private static unsafe int QueryInterfaceCallback(IntPtr thisPtr, Guid* riid, IntPtr* ppvObject)
+        {
+            if (ppvObject == null) return unchecked((int)0x80004003);
+            *ppvObject = IntPtr.Zero;
+            if (riid == null) return unchecked((int)0x80070057);
+            Guid iid = *riid;
+            if (iid == IidAsyncOperationCompletedHandlerOcrResult
+                || iid == IidIUnknown
+                || iid == IidIAgileObject)
+            {
+                *ppvObject = thisPtr;
+                _ = AddRefCore(thisPtr);
+                return 0;
+            }
+            return unchecked((int)0x80004002);
+        }
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+        private static unsafe uint AddRefCallback(IntPtr thisPtr)
+        {
+            return (uint)AddRefCore(thisPtr);
+        }
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+        private static unsafe uint ReleaseCallback(IntPtr thisPtr)
+        {
+            return (uint)ReleaseCore(thisPtr);
+        }
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+        private static unsafe int InvokeCallback(IntPtr thisPtr, IntPtr asyncInfo, int asyncStatus)
+        {
+            try
+            {
+                IntPtr handlePtr = *(IntPtr*)((byte*)thisPtr + IntPtr.Size);
+                if (handlePtr != IntPtr.Zero)
+                {
+                    GCHandle handle = GCHandle.FromIntPtr(handlePtr);
+                    if (handle.Target is ManualResetEventSlim completed)
+                    {
+                        completed.Set();
+                    }
+                }
+                return 0;
+            }
+            catch
+            {
+                return unchecked((int)0x80004005);
+            }
+        }
     }
 
     private static unsafe IntPtr WaitForOcrResult(IntPtr asyncOperation, IntPtr asyncInfo, CancellationToken cancellationToken, ComBag bag)
@@ -457,51 +1049,99 @@ public sealed class WindowsOcrService : IOcrService
         var getStatus = (delegate* unmanaged[Stdcall]<IntPtr, int*, int>)Vtbl(asyncInfo)[SlotAsyncInfoStatus];
         var getErrorCode = (delegate* unmanaged[Stdcall]<IntPtr, int*, int>)Vtbl(asyncInfo)[SlotAsyncInfoErrorCode];
         var cancel = (delegate* unmanaged[Stdcall]<IntPtr, int>)Vtbl(asyncInfo)[SlotAsyncInfoCancel];
+        var putCompleted = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)Vtbl(asyncOperation)[SlotAsyncOperationPutCompleted];
 
-        var waitWatch = Stopwatch.StartNew();
-        int delayMs = 1;
-        bool cancelRequested = false;
+        using var completed = new ManualResetEventSlim(false);
+        var cancelContext = new OcrCancelContext(asyncInfo, (IntPtr)cancel, completed);
+        IntPtr handler = IntPtr.Zero;
+        bool handlerRegistered = false;
+        CancellationTokenRegistration cancellationRegistration = default;
 
-        while (true)
+        try
         {
-            if (cancellationToken.IsCancellationRequested && !cancelRequested)
+            handler = OcrCompletionHandler.Create(completed);
+            int putHr = putCompleted(asyncOperation, handler);
+            // put_Completed 仅 S_OK 才视为注册成功；非 S_OK 平滑降级到短自旋 + 短睡眠轮询。
+            if (putHr == 0) handlerRegistered = true;
+
+            cancellationRegistration = cancellationToken.Register(
+                static state => ((OcrCancelContext)state!).CancelOnce(),
+                cancelContext);
+
+            var waitWatch = Stopwatch.StartNew();
+            int delayMs = 1;
+
+            while (true)
             {
-                cancelRequested = true;
-                _ = cancel(asyncInfo);
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    cancelContext.CancelOnce();
+                }
+
+                int status = 0;
+                ThrowIfFailed(getStatus(asyncInfo, &status), "查询 OCR 异步状态");
+
+                if (status == AsyncStatusCompleted)
+                {
+                    if (cancelContext.IsCanceled || cancellationToken.IsCancellationRequested) throw new OperationCanceledException(cancellationToken);
+                    break;
+                }
+
+                if (status == AsyncStatusCanceled)
+                {
+                    if (cancelContext.IsCanceled || cancellationToken.IsCancellationRequested) throw new OperationCanceledException(cancellationToken);
+                    throw new OperationCanceledException("OCR 识别已被取消。");
+                }
+
+                if (status == AsyncStatusError)
+                {
+                    int errorCode = 0;
+                    _ = getErrorCode(asyncInfo, &errorCode);
+                    throw new COMException($"Windows OCR 异步操作失败 (HRESULT 0x{errorCode:X8})。", errorCode);
+                }
+
+                if (status != AsyncStatusStarted) throw new InvalidOperationException($"未知的 OCR 异步状态：{status}。");
+
+                if (handlerRegistered && cancelContext.IsCanceled)
+                {
+                    throw new OperationCanceledException(cancellationToken);
+                }
+
+                long remainingMs = OcrTimeoutMilliseconds - waitWatch.ElapsedMilliseconds;
+                if (remainingMs <= 0)
+                {
+                    cancelContext.CancelOnce();
+                    throw new TimeoutException("OCR 识别超时（30 秒），已取消本次识别。");
+                }
+
+                if (handlerRegistered)
+                {
+                    int waitMs = (int)Math.Min(remainingMs, int.MaxValue);
+                    if (!completed.Wait(waitMs))
+                    {
+                        cancelContext.CancelOnce();
+                        throw new TimeoutException("OCR 识别超时（30 秒），已取消本次识别。");
+                    }
+                    continue;
+                }
+
+                // put_Completed 失败时平滑降级为短自旋 + 短睡眠轮询。
+                Thread.SpinWait(16 + delayMs * 8);
+                Thread.Sleep(delayMs);
+                delayMs = Math.Min(5, delayMs + 1);
             }
-
-            int status = 0;
-            ThrowIfFailed(getStatus(asyncInfo, &status), "查询 OCR 异步状态");
-
-            if (status == AsyncStatusCompleted)
+        }
+        finally
+        {
+            cancellationRegistration.Dispose();
+            if (handler != IntPtr.Zero)
             {
-                if (cancelRequested || cancellationToken.IsCancellationRequested) throw new OperationCanceledException(cancellationToken);
-                break;
+                if (handlerRegistered)
+                {
+                    _ = putCompleted(asyncOperation, IntPtr.Zero);
+                }
+                OcrCompletionHandler.Release(handler);
             }
-
-            if (status == AsyncStatusCanceled)
-            {
-                if (cancelRequested || cancellationToken.IsCancellationRequested) throw new OperationCanceledException(cancellationToken);
-                throw new OperationCanceledException("OCR 识别已被取消。");
-            }
-
-            if (status == AsyncStatusError)
-            {
-                int errorCode = 0;
-                _ = getErrorCode(asyncInfo, &errorCode);
-                throw new COMException($"Windows OCR 异步操作失败 (HRESULT 0x{errorCode:X8})。", errorCode);
-            }
-
-            if (status != AsyncStatusStarted) throw new InvalidOperationException($"未知的 OCR 异步状态：{status}。");
-
-            if (waitWatch.ElapsedMilliseconds >= OcrTimeoutMilliseconds)
-            {
-                _ = cancel(asyncInfo);
-                throw new TimeoutException("OCR 识别超时（30 秒），已取消本次识别。");
-            }
-
-            Thread.Sleep(delayMs);
-            delayMs = Math.Min(5, delayMs + 1);
         }
 
         IntPtr resultRaw = IntPtr.Zero;

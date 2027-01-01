@@ -4,5 +4,10 @@
              ShutdownMode="OnExplicitShutdown">
     <!-- 无 StartupUri：启动流程、单实例校验与托盘常驻由 App.xaml.cs 显式接管。 -->
     <Application.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="UI/ThemeResources.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
     </Application.Resources>
 </Application>

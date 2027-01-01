@@ -396,13 +396,13 @@ internal static partial class Program
             Pump(120);
             Assert(!overlay.IsDarkThemeActive, "ApplyTheme(false) must switch overlay to light theme");
             SolidColorBrush? lightCapsuleBg = overlay.Resources["ShapeCapsuleBackgroundBrush"] as SolidColorBrush;
-            Assert(lightCapsuleBg is not null && lightCapsuleBg.Color == Color.FromArgb(0xFA, 0xFF, 0xFF, 0xFF), $"light ShapeCapsuleBackgroundBrush mismatch: {lightCapsuleBg?.Color}");
+            Assert(lightCapsuleBg is not null && lightCapsuleBg.Color == ThemePalette.Get(false).OverlaySurface, $"light ShapeCapsuleBackgroundBrush mismatch: {lightCapsuleBg?.Color}, expected {ThemePalette.Get(false).OverlaySurface}");
             Assert(overlay.IsShapeModeCapsuleVisible, "ShapeModeCapsule must stay visible after switching to Light");
             overlay.ApplyTheme(true);
             Pump(120);
             Assert(overlay.IsDarkThemeActive, "ApplyTheme(true) must switch overlay back to dark theme");
             SolidColorBrush? darkCapsuleBg = overlay.Resources["ShapeCapsuleBackgroundBrush"] as SolidColorBrush;
-            Assert(darkCapsuleBg is not null && darkCapsuleBg.Color == Color.FromArgb(0xF0, 0x1D, 0x22, 0x29), $"dark ShapeCapsuleBackgroundBrush mismatch: {darkCapsuleBg?.Color}");
+            Assert(darkCapsuleBg is not null && darkCapsuleBg.Color == ThemePalette.Get(true).OverlaySurface, $"dark ShapeCapsuleBackgroundBrush mismatch: {darkCapsuleBg?.Color}, expected {ThemePalette.Get(true).OverlaySurface}");
             Console.WriteLine("  [INFO] Dark/Light theme toggles applied cleanly to ShapeModeCapsule");
 
             // 6) 动画进行中关闭窗口：必须停止动画并解除对注入会话的 ElementsUpdated 订阅。

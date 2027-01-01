@@ -112,27 +112,28 @@ public partial class CaptureOverlayWindow : Window
     };
     private static readonly WpfBrush[] PaletteBrushes = CreatePaletteBrushes();
 
-    private static readonly WpfBrush DimBrush = CreateFrozenBrush(0x78, 0x00, 0x00, 0x00);
-    private static readonly WpfBrush AccentBrush = CreateFrozenBrush(0xFF, 0x12, 0xB7, 0xF5);
+    // 自绘层画刷/画笔统一来自 ThemePalette，ApplyTheme 时原地换新（全部冻结，热路径零分配）。
+    private static WpfBrush DimBrush = CreateFrozenBrush(ThemePalette.Get(true).MaskDim);
+    private static WpfBrush AccentBrush = CreateFrozenBrush(ThemePalette.Get(true).SelectionBorder);
     private static readonly WpfBrush WhiteBrush = CreateFrozenBrush(0xFF, 0xFF, 0xFF, 0xFF);
-    private static readonly WpfBrush HoverAnchorBrush = CreateFrozenBrush(0xFF, 0xDC, 0xF5, 0xFF);
-    private static readonly WpfBrush FlashSuccessBrush = CreateFrozenBrush(0xE6, 0x12, 0xB7, 0xF5);
-    private static readonly WpfBrush FlashErrorBrush = CreateFrozenBrush(0xE6, 0xE5, 0x48, 0x4D);
+    private static WpfBrush HoverAnchorBrush = CreateFrozenBrush(ThemePalette.Get(true).AccentBorder);
+    private static WpfBrush FlashSuccessBrush = CreateFrozenBrush(WithAlpha(ThemePalette.Get(true).Success, 0xE6));
+    private static WpfBrush FlashErrorBrush = CreateFrozenBrush(WithAlpha(ThemePalette.Get(true).Danger, 0xE6));
 
-    private static readonly WpfPen AccentPen = CreateFrozenPen(AccentBrush, 2.0);
-    private static readonly WpfPen HoverGlowPen = CreateFrozenPen(CreateFrozenBrush(0x38, 0x12, 0xB7, 0xF5), 6.0);
-    private static readonly WpfPen AnchorBorderPen = CreateFrozenPen(AccentBrush, 1.3);
-    private static readonly WpfPen PixelGridPen = CreateFrozenPen(CreateFrozenBrush(0x18, 0xFF, 0xFF, 0xFF), 1.0);
+    private static WpfPen AccentPen = CreateFrozenPen(AccentBrush, 2.0);
+    private static WpfPen HoverGlowPen = CreateFrozenPen(CreateFrozenBrush(WithAlpha(ThemePalette.Get(true).SelectionBorder, 0x38)), 6.0);
+    private static WpfPen AnchorBorderPen = CreateFrozenPen(AccentBrush, 1.3);
+    private static WpfPen PixelGridPen = CreateFrozenPen(CreateFrozenBrush(WithAlpha(ThemePalette.Get(true).TextPrimary, 0x20)), 1.0);
     private static readonly WpfPen CrossOutlinePen = CreateFrozenPen(CreateFrozenBrush(0xB8, 0x00, 0x00, 0x00), 3.4);
-    private static readonly WpfPen CrossPen = CreateFrozenPen(CreateFrozenBrush(0xFF, 0x2C, 0xD3, 0xFF), 1.8);
-    private static readonly WpfPen CenterCellPen = CreateFrozenPen(CreateFrozenBrush(0xE6, 0xFF, 0xFF, 0xFF), 1.25);
-    private static readonly WpfPen TextHoverDashPen = CreateTextHoverDashPen();
-    private static readonly WpfPen PolygonGuideDashPen = CreateShapeDashPen(CreateFrozenBrush(0xD0, 0xFF, 0xFF, 0xFF), 1.0, 4.0, 3.0);
-    private static readonly WpfPen ShapeCloseDashPen = CreateShapeDashPen(AccentBrush, 1.6, 4.0, 3.0);
+    private static WpfPen CrossPen = CreateFrozenPen(CreateFrozenBrush(ThemePalette.Get(true).Accent), 1.8);
+    private static WpfPen CenterCellPen = CreateFrozenPen(CreateFrozenBrush(WithAlpha(ThemePalette.Get(true).AccentOnFill, 0xE6)), 1.25);
+    private static WpfPen TextHoverDashPen = CreateTextHoverDashPen();
+    private static WpfPen PolygonGuideDashPen = CreateShapeDashPen(CreateFrozenBrush(WithAlpha(ThemePalette.Get(true).AccentOnFill, 0xD0)), 1.0, 4.0, 3.0);
+    private static WpfPen ShapeCloseDashPen = CreateShapeDashPen(AccentBrush, 1.6, 4.0, 3.0);
     private static readonly WpfPen ShapeShadowPen = CreateFrozenPen(CreateFrozenBrush(0x66, 0x00, 0x00, 0x00), 4.5);
-    private static readonly WpfPen ShapeSelectionDashPen = CreateShapeDashPen(AccentBrush, 1.2, 4.0, 3.0);
-    private static readonly WpfPen ShapeHoverDashPen = CreateShapeDashPen(CreateFrozenBrush(0xC8, 0x12, 0xB7, 0xF5), 1.25, 4.0, 3.0);
-    private static readonly WpfPen ShapeHandlePen = CreateFrozenPen(AccentBrush, 1.6);
+    private static WpfPen ShapeSelectionDashPen = CreateShapeDashPen(AccentBrush, 1.2, 4.0, 3.0);
+    private static WpfPen ShapeHoverDashPen = CreateShapeDashPen(CreateFrozenBrush(WithAlpha(ThemePalette.Get(true).AccentBorder, 0xC8)), 1.25, 4.0, 3.0);
+    private static WpfPen ShapeHandlePen = CreateFrozenPen(AccentBrush, 1.6);
 
     private const string IconRectangle = "M 3.5,4.5 H 16.5 A 1,1 0 0 1 17.5,5.5 V 14.5 A 1,1 0 0 1 16.5,15.5 H 3.5 A 1,1 0 0 1 2.5,14.5 V 5.5 A 1,1 0 0 1 3.5,4.5 Z";
     private const string IconEllipse = "M 2.5,10 A 7.5,5.8 0 1 1 17.5,10 A 7.5,5.8 0 1 1 2.5,10 Z";
@@ -182,7 +183,7 @@ public partial class CaptureOverlayWindow : Window
         ResizeSE
     }
 
-    private readonly CapturedDesktop _desktop;
+    private CapturedDesktop _desktop;
     private readonly IReadOnlyList<WindowCandidate> _windowCandidates;
     private readonly IScreenCaptureService _captureService;
     private readonly IWindowDetectorService _windowDetector;
@@ -193,8 +194,7 @@ public partial class CaptureOverlayWindow : Window
     private readonly AnnotationCanvasElement _annotationLayer;
     private readonly OverlayChromeElement _chromeLayer;
     private readonly MagnifierOverlayElement _magnifierOverlay;
-    private readonly WriteableBitmap _magnifierBitmap;
-    private readonly byte[] _magnifierPixels = new byte[11 * 11 * 4];
+    private WriteableBitmap _magnifierBitmap;
     private readonly DispatcherTimer _flashTimer;
 
     private readonly List<Button> _sizeButtons = new();
@@ -355,6 +355,24 @@ public partial class CaptureOverlayWindow : Window
     private RgbColor _lastMagnifierColor;
     private bool _hasLastMagnifierColor;
     private long _flashUntilUtcTicks;
+    private readonly SolidColorBrush _magnifierSwatchBrush = new(WpfColor.FromRgb(0, 0, 0));
+
+    // 高频移动浮层用 RenderTransform 驱动位移，避免 Canvas.SetLeft/Top 触发 Measure/Arrange。
+    private readonly TranslateTransform _toolbarTransform = new();
+    private readonly TranslateTransform _optionsTransform = new();
+    private readonly TranslateTransform _fontSizePopupTransform = new();
+    private readonly TranslateTransform _sizeCapsuleTransform = new();
+    private readonly TranslateTransform _magnifierTransform = new();
+    private readonly TranslateTransform _textEditSizeCapsuleTransform = new();
+    private readonly TranslateTransform _shapeModeCapsuleTransform = new();
+
+    // 自绘层几何缓存：原地更新 Rect/Geometry2，避免每帧分配 RectangleGeometry/CombinedGeometry。
+    private readonly RectangleGeometry _annotationClipRectGeometry = new();
+    private readonly RectangleGeometry _chromeFullGeometry = new();
+    private readonly RectangleGeometry _chromeCutoutGeometry = new();
+    private readonly CombinedGeometry _chromeCombinedGeometry;
+    private WpfSize _optionsArrangedSize;
+    private bool _optionsArranged;
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
@@ -421,6 +439,16 @@ public partial class CaptureOverlayWindow : Window
 
         InitializeComponent();
         ApplyTheme(AppSettings.ResolveIsDarkTheme(_settings.ThemeMode));
+
+        _chromeCombinedGeometry = new CombinedGeometry(GeometryCombineMode.Exclude, _chromeFullGeometry, _chromeCutoutGeometry);
+        ToolbarCard.RenderTransform = _toolbarTransform;
+        OptionsCard.RenderTransform = _optionsTransform;
+        FontSizePopupCard.RenderTransform = _fontSizePopupTransform;
+        SizeCapsule.RenderTransform = _sizeCapsuleTransform;
+        MagnifierCard.RenderTransform = _magnifierTransform;
+        TextEditSizeCapsule.RenderTransform = _textEditSizeCapsuleTransform;
+        ShapeModeCapsule.RenderTransform = _shapeModeCapsuleTransform;
+        MagnifierSwatch.Background = _magnifierSwatchBrush;
 
         DesktopImage.Source = _desktop.Image;
 
@@ -506,6 +534,15 @@ public partial class CaptureOverlayWindow : Window
             _hwndSource = null;
         }
         ReleasePointerCaptureSafe();
+
+        // 释放大对象引用：桌面 BitmapSource / 像素数组（随 CapturedDesktop 释放）、放大镜位图与离屏贴图底图。
+        // 不动 Result / _engine / 选区等关闭后仍会被外部读取的结果属性。
+        DesktopImage.Source = null;
+        MagnifierImage.Source = null;
+        _magnifierBitmap = null!;
+        _pinCleanBaseImage = null;
+        _desktop = null!;
+
         base.OnClosed(e);
     }
 
@@ -634,6 +671,8 @@ public partial class CaptureOverlayWindow : Window
 
     private void OnRootGridSizeChanged(object sender, SizeChangedEventArgs e)
     {
+        if (_closed)
+            return;
         RefreshScale();
         ResetHoverAnimation();
         if (_state == OverlayState.Hovering && _hasHoverPreview)
@@ -645,6 +684,8 @@ public partial class CaptureOverlayWindow : Window
 
     private void RefreshEverything()
     {
+        if (_closed)
+            return;
         _annotationLayer.InvalidateVisual();
         _chromeLayer.InvalidateVisual();
         LayoutOverlays();
@@ -874,7 +915,7 @@ public partial class CaptureOverlayWindow : Window
             SnapsToDevicePixels = true,
             IsHitTestVisible = false
         };
-        separator.SetResourceReference(Border.BackgroundProperty, "SeparatorBrush");
+        separator.SetResourceReference(Border.BackgroundProperty, "DividerBrush");
         return separator;
     }
 
@@ -889,7 +930,7 @@ public partial class CaptureOverlayWindow : Window
             SnapsToDevicePixels = true,
             IsHitTestVisible = false
         };
-        separator.SetResourceReference(Border.BackgroundProperty, "SeparatorBrush");
+        separator.SetResourceReference(Border.BackgroundProperty, "DividerBrush");
         return separator;
     }
 
@@ -3685,6 +3726,8 @@ public partial class CaptureOverlayWindow : Window
 
     private void OnRootMouseLeave(object sender, WpfMouseEventArgs e)
     {
+        if (_closed)
+            return;
         _pointerInside = false;
         _pointerOverChrome = false;
         if (_gesture == GestureMode.None)
@@ -4552,15 +4595,21 @@ public partial class CaptureOverlayWindow : Window
         InlineTextBox.Height = boxHeight;
         double left = _textEditImgX * _scaleX;
         double top = _textEditImgY * _scaleY;
-        Canvas.SetLeft(InlineTextBox, left);
-        Canvas.SetTop(InlineTextBox, top);
+        SetCanvasPositionIfChanged(InlineTextBox, left, top);
 
         // 交互外框与 InlineTextBox 同步几何（同一个左上角与宽高）；外框本身在 OverlayCanvas 中位于 InlineTextBox 之上。
         TextEditFrame.Visibility = Visibility.Visible;
         TextEditFrame.Width = boxWidth;
         TextEditFrame.Height = boxHeight;
-        Canvas.SetLeft(TextEditFrame, left);
-        Canvas.SetTop(TextEditFrame, top);
+        SetCanvasPositionIfChanged(TextEditFrame, left, top);
+    }
+
+    private static void SetCanvasPositionIfChanged(FrameworkElement element, double x, double y)
+    {
+        if (Canvas.GetLeft(element) != x)
+            Canvas.SetLeft(element, x);
+        if (Canvas.GetTop(element) != y)
+            Canvas.SetTop(element, y);
     }
 
     // ---- 拖拽移动 / 四角连续缩放 ----
@@ -4779,7 +4828,7 @@ public partial class CaptureOverlayWindow : Window
         double maxY = Math.Max(monitor.Top + 4.0, monitor.Bottom - cap.Height - 4.0);
         x = ClampD(x, monitor.Left + 4.0, maxX);
         y = ClampD(y, monitor.Top + 4.0, maxY);
-        PlaceElement(TextEditSizeCapsule, x, y);
+        PlaceTransformed(_textEditSizeCapsuleTransform, x, y);
     }
 
     private void HideTextEditFrame()
@@ -6330,6 +6379,8 @@ public partial class CaptureOverlayWindow : Window
 
     private void OnFlashTimerTick(object? sender, EventArgs e)
     {
+        if (_closed)
+            return;
         if (IsFlashActive)
             return;
         _flashTimer.Stop();
@@ -6372,35 +6423,20 @@ public partial class CaptureOverlayWindow : Window
         {
             _lastMagnifierCx = cx;
             _lastMagnifierCy = cy;
-            int p = 0;
-            for (int dy = -5; dy <= 5; dy++)
-            {
-                for (int dx = -5; dx <= 5; dx++)
-                {
-                    RgbColor c = _desktop.GetPixelColorAtImagePos(cx + dx, cy + dy);
-                    _magnifierPixels[p++] = c.B;
-                    _magnifierPixels[p++] = c.G;
-                    _magnifierPixels[p++] = c.R;
-                    _magnifierPixels[p++] = 255;
-                }
-            }
-            _magnifierBitmap.WritePixels(
-                new Int32Rect(0, 0, MagnifierGrid, MagnifierGrid),
-                _magnifierPixels,
-                MagnifierGrid * 4,
-                0);
-        }
+            CopyMagnifierPixelsUnsafe(cx, cy);
 
-        RgbColor color = _desktop.GetPixelColorAtImagePos(cx, cy);
-        if (!_hasLastMagnifierColor || color != _lastMagnifierColor)
-        {
-            _lastMagnifierColor = color;
-            _hasLastMagnifierColor = true;
-            var swatchBrush = new SolidColorBrush(WpfColor.FromRgb(color.R, color.G, color.B));
-            swatchBrush.Freeze();
-            MagnifierSwatch.Background = swatchBrush;
-            MagnifierHexText.Text = color.ToHex();
-            MagnifierRgbText.Text = color.ToRgbString();
+            RgbColor color = _desktop.GetPixelColorAtImagePos(cx, cy);
+            if (!_hasLastMagnifierColor || color != _lastMagnifierColor)
+            {
+                _lastMagnifierColor = color;
+                _hasLastMagnifierColor = true;
+                // 复用同一把可写画刷（不冻结），只在颜色真正变化时原地改 Color。
+                _magnifierSwatchBrush.Color = WpfColor.FromRgb(color.R, color.G, color.B);
+                if (!ReferenceEquals(MagnifierSwatch.Background, _magnifierSwatchBrush))
+                    MagnifierSwatch.Background = _magnifierSwatchBrush;
+                MagnifierHexText.Text = color.ToHex();
+                MagnifierRgbText.Text = color.ToRgbString();
+            }
         }
 
         string coords = "(" + (_desktop.VirtualBounds.X + cx).ToString(CultureInfo.InvariantCulture) + ", " +
@@ -6413,8 +6449,68 @@ public partial class CaptureOverlayWindow : Window
             MagnifierSizeText.Text = size;
     }
 
+    /// <summary>
+    /// 放大镜 11×11 像素直接从桌面 BGRA 缓冲 unsafe 写入 WriteableBitmap 后台缓冲：
+    /// 零托管数组拷贝、零逐像素方法调用，仅在光标所在物理像素变化时触发。
+    /// </summary>
+    private unsafe void CopyMagnifierPixelsUnsafe(int cx, int cy)
+    {
+        byte[] src = _desktop.BgraPixels;
+        int stride = _desktop.Stride;
+        int srcWidth = _desktop.VirtualBounds.Width;
+        int srcHeight = _desktop.VirtualBounds.Height;
+        WriteableBitmap bmp = _magnifierBitmap;
+        if (src.Length < 4 || stride <= 0 || srcWidth <= 0 || srcHeight <= 0)
+            return;
+
+        bmp.Lock();
+        try
+        {
+            IntPtr backBuffer = bmp.BackBuffer;
+            if (backBuffer == IntPtr.Zero)
+                return;
+            int backStride = bmp.BackBufferStride;
+            byte* dstBase = (byte*)backBuffer;
+            int half = MagnifierGrid / 2;
+            int clampedCy = Math.Clamp(cy, 0, srcHeight - 1);
+            for (int dy = 0; dy < MagnifierGrid; dy++)
+            {
+                int sy = Math.Clamp(clampedCy + dy - half, 0, srcHeight - 1);
+                int srcRow = sy * stride;
+                byte* dstRow = dstBase + dy * backStride;
+                for (int dx = 0; dx < MagnifierGrid; dx++)
+                {
+                    int sx = Math.Clamp(cx + dx - half, 0, srcWidth - 1);
+                    int idx = srcRow + sx * 4;
+                    byte* d = dstRow + dx * 4;
+                    if (idx >= 0 && idx + 3 < src.Length)
+                    {
+                        d[0] = src[idx];
+                        d[1] = src[idx + 1];
+                        d[2] = src[idx + 2];
+                        d[3] = src[idx + 3];
+                    }
+                    else
+                    {
+                        d[0] = 0;
+                        d[1] = 0;
+                        d[2] = 0;
+                        d[3] = 255;
+                    }
+                }
+            }
+            bmp.AddDirtyRect(new Int32Rect(0, 0, MagnifierGrid, MagnifierGrid));
+        }
+        finally
+        {
+            bmp.Unlock();
+        }
+    }
+
     private void LayoutMagnifier()
     {
+        if (_closed)
+            return;
         if (!ShouldShowMagnifier())
         {
             MagnifierCard.Visibility = Visibility.Collapsed;
@@ -6445,7 +6541,7 @@ public partial class CaptureOverlayWindow : Window
         x = ClampD(x, monitor.Left + margin, monitor.Right - card.Width - margin);
         y = ClampD(y, monitor.Top + margin, monitor.Bottom - card.Height - margin);
 
-        PlaceElement(MagnifierCard, x, y);
+        PlaceTransformed(_magnifierTransform, x, y);
         _magnifierRect = new WpfRect(x, y, card.Width, card.Height);
     }
 
@@ -6455,7 +6551,7 @@ public partial class CaptureOverlayWindow : Window
 
     private void LayoutOverlays()
     {
-        if (!_layersReady)
+        if (!_layersReady || _closed)
             return;
         if (_scaleX <= 0 || _scaleY <= 0)
             RefreshScale();
@@ -6507,7 +6603,7 @@ public partial class CaptureOverlayWindow : Window
                 bx = ClampD(selDip.Right - bar.Width - gap, selectionMonitor.Left + edge, selectionMonitor.Right - bar.Width - edge);
             by = ClampD(by, selectionMonitor.Top + edge, selectionMonitor.Bottom - bar.Height - edge);
 
-            PlaceElement(ToolbarCard, bx, by);
+            PlaceTransformed(_toolbarTransform, bx, by);
             _toolbarRect = new WpfRect(bx, by, bar.Width, bar.Height);
 
             showOptions = (_activeTool != AnnotationToolKind.None ||
@@ -6515,6 +6611,7 @@ public partial class CaptureOverlayWindow : Window
                           OptionsPanel.Children.Count > 0;
             if (showOptions)
             {
+                bool optionsWasVisible = OptionsCard.Visibility == Visibility.Visible;
                 OptionsCard.Visibility = Visibility.Visible;
                 OptionsCard.Measure(new WpfSize(double.PositiveInfinity, double.PositiveInfinity));
                 WpfSize opt = OptionsCard.DesiredSize;
@@ -6546,16 +6643,23 @@ public partial class CaptureOverlayWindow : Window
                 oy = ClampD(oy, selectionMonitor.Top + edge, selectionMonitor.Bottom - opt.Height - edge);
                 double ox = ClampD(bx, selectionMonitor.Left + edge, selectionMonitor.Right - opt.Width - edge);
 
-                PlaceElement(OptionsCard, ox, oy);
+                PlaceTransformed(_optionsTransform, ox, oy);
                 _optionsRect = new WpfRect(ox, oy, opt.Width, opt.Height);
-                // 同步 Arrange 让字号控件组的 ActualWidth / TransformToAncestor 立即就绪，用于滚轮命中判定。
-                OptionsCard.Arrange(new WpfRect(ox, oy, opt.Width, opt.Height));
+                // 仅在首次显示或尺寸变化时同步 Arrange，位置由 RenderTransform 承担，避免每帧鼠标移动重排。
+                if (!optionsWasVisible || !_optionsArranged || _optionsArrangedSize != opt)
+                {
+                    OptionsCard.Arrange(new WpfRect(0, 0, opt.Width, opt.Height));
+                    _optionsArrangedSize = opt;
+                    _optionsArranged = true;
+                }
+                // 字号控件组的 ActualWidth / TransformToAncestor（含 RenderTransform）立即就绪，用于滚轮命中判定。
                 _fontSizeGroupRect = ComputeFontSizeGroupRect();
             }
             else
             {
                 OptionsCard.Visibility = Visibility.Collapsed;
                 _optionsRect = WpfRect.Empty;
+                _optionsArranged = false;
             }
         }
         else
@@ -6564,6 +6668,7 @@ public partial class CaptureOverlayWindow : Window
             OptionsCard.Visibility = Visibility.Collapsed;
             _toolbarRect = WpfRect.Empty;
             _optionsRect = WpfRect.Empty;
+            _optionsArranged = false;
         }
 
         // 字号下拉面板：紧贴 OptionsCard 下方（放不下则翻到上方），并夹紧在当前显示器可见区，防出界。
@@ -6588,7 +6693,7 @@ public partial class CaptureOverlayWindow : Window
             double maxPy = Math.Max(selectionMonitor.Top + popEdge, selectionMonitor.Bottom - pop.Height - popEdge);
             double px = ClampD(anchorLeft, selectionMonitor.Left + popEdge, maxPx);
             py = ClampD(py, selectionMonitor.Top + popEdge, maxPy);
-            PlaceElement(FontSizePopupCard, px, py);
+            PlaceTransformed(_fontSizePopupTransform, px, py);
             _fontSizePopupRect = new WpfRect(px, py, pop.Width, pop.Height);
         }
         else
@@ -6615,7 +6720,7 @@ public partial class CaptureOverlayWindow : Window
             if (cy < selectionMonitor.Top + edge)
                 cy = selDip.Top + 6.0;
             cy = ClampD(cy, selectionMonitor.Top + edge, selectionMonitor.Bottom - capsule.Height - edge);
-            PlaceElement(SizeCapsule, cx, cy);
+            PlaceTransformed(_sizeCapsuleTransform, cx, cy);
         }
         else
         {
@@ -6639,7 +6744,7 @@ public partial class CaptureOverlayWindow : Window
                 selectionMonitor.Bottom - 28.0 - shapeCapsule.Height,
                 selectionMonitor.Top + shapeEdge,
                 selectionMonitor.Bottom - shapeCapsule.Height - shapeEdge);
-            PlaceElement(ShapeModeCapsule, sx, sy);
+            PlaceTransformed(_shapeModeCapsuleTransform, sx, sy);
             _shapeCapsuleRect = new WpfRect(sx, sy, shapeCapsule.Width, shapeCapsule.Height);
             UpdateShapeModeIndicator(animate: false);
         }
@@ -6684,10 +6789,12 @@ public partial class CaptureOverlayWindow : Window
         }
     }
 
-    private static void PlaceElement(FrameworkElement element, double x, double y)
+    private static void PlaceTransformed(TranslateTransform transform, double x, double y)
     {
-        Canvas.SetLeft(element, x);
-        Canvas.SetTop(element, y);
+        if (transform.X != x)
+            transform.X = x;
+        if (transform.Y != y)
+            transform.Y = y;
     }
 
     private WpfRect ComputeFontSizeGroupRect()
@@ -6799,10 +6906,18 @@ public partial class CaptureOverlayWindow : Window
             visibleItems = filtered;
         }
 
-        Geometry clipGeometry = IsPolygonSelectionActive
-            ? PolygonSelectionPolicy.BuildPolygonGeometry(_activePolygonPoints!, _scaleX, _scaleY, 0, 0)
-            : new RectangleGeometry(clip);
-        clipGeometry.Freeze();
+        Geometry clipGeometry;
+        if (IsPolygonSelectionActive)
+        {
+            clipGeometry = PolygonSelectionPolicy.BuildPolygonGeometry(_activePolygonPoints!, _scaleX, _scaleY, 0, 0);
+            clipGeometry.Freeze();
+        }
+        else
+        {
+            // 复用同一矩形几何，仅原地更新 Rect，避免每次重绘分配新 RectangleGeometry。
+            _annotationClipRectGeometry.Rect = clip;
+            clipGeometry = _annotationClipRectGeometry;
+        }
         dc.PushClip(clipGeometry);
         try
         {
@@ -6894,16 +7009,17 @@ public partial class CaptureOverlayWindow : Window
             return;
 
         var full = new WpfRect(0, 0, width, height);
-        var fullGeometry = new RectangleGeometry(full);
-        fullGeometry.Freeze();
+        _chromeFullGeometry.Rect = full;
+        RectangleGeometry fullGeometry = _chromeFullGeometry;
 
         // 多边形选区（已闭合，Selected / Drawing）优先于矩形处理：暗罩精准挖空多边形内部。
         if (IsPolygonSelectionActive && (_state == OverlayState.Selected || _state == OverlayState.Drawing))
         {
             var polygon = PolygonSelectionPolicy.BuildPolygonGeometry(_activePolygonPoints!, _scaleX, _scaleY, 0, 0);
-            var combined = new CombinedGeometry(GeometryCombineMode.Exclude, fullGeometry, polygon);
-            combined.Freeze();
-            dc.DrawGeometry(DimBrush, null, combined);
+            polygon.Freeze();
+            _chromeCombinedGeometry.Geometry1 = fullGeometry;
+            _chromeCombinedGeometry.Geometry2 = polygon;
+            dc.DrawGeometry(DimBrush, null, _chromeCombinedGeometry);
             dc.DrawGeometry(null, AccentPen, polygon);
             dc.DrawRectangle(null, PolygonGuideDashPen, ToDipRect(_selection));
 
@@ -6949,14 +7065,10 @@ public partial class CaptureOverlayWindow : Window
             WpfRect inner = WpfRect.Intersect(full, cutout.Value);
             if (inner.Width > 0 && inner.Height > 0)
             {
-                var innerGeometry = new RectangleGeometry(inner);
-                innerGeometry.Freeze();
-                var combined = new CombinedGeometry(
-                    GeometryCombineMode.Exclude,
-                    fullGeometry,
-                    innerGeometry);
-                combined.Freeze();
-                dimGeometry = combined;
+                _chromeCutoutGeometry.Rect = inner;
+                _chromeCombinedGeometry.Geometry1 = fullGeometry;
+                _chromeCombinedGeometry.Geometry2 = _chromeCutoutGeometry;
+                dimGeometry = _chromeCombinedGeometry;
             }
             else
             {
@@ -7150,66 +7262,93 @@ public partial class CaptureOverlayWindow : Window
     internal void ApplyTheme(bool isDarkTheme)
     {
         _isDarkThemeActive = isDarkTheme;
+        ThemeTokens t = ThemePalette.Get(isDarkTheme);
+        ThemePalette.ApplyToResources(Resources, isDarkTheme);
 
-        SetThemeBrush("CardBackgroundBrush", isDarkTheme ? WpfColor.FromArgb(0xEE, 0x1F, 0x23, 0x29) : WpfColor.FromArgb(0xF7, 0xFF, 0xFF, 0xFF));
-        SetThemeBrush("CardBorderBrush", isDarkTheme ? WpfColor.FromArgb(0x33, 0xFF, 0xFF, 0xFF) : WpfColor.FromArgb(0x33, 0x00, 0x00, 0x00));
-        SetThemeBrush("ToolTipBackgroundBrush", isDarkTheme ? WpfColor.FromArgb(0xF5, 0x1F, 0x23, 0x29) : WpfColor.FromArgb(0xFA, 0xFF, 0xFF, 0xFF));
-        SetThemeBrush("ToolTipBorderBrush", isDarkTheme ? WpfColor.FromArgb(0x40, 0xFF, 0xFF, 0xFF) : WpfColor.FromArgb(0x33, 0x00, 0x00, 0x00));
-        SetThemeBrush("ToolTipForegroundBrush", isDarkTheme ? WpfColor.FromRgb(0xF5, 0xF6, 0xF7) : WpfColor.FromRgb(0x1F, 0x23, 0x29));
-        SetThemeBrush("PopupBackgroundBrush", isDarkTheme ? WpfColor.FromArgb(0xF5, 0x1F, 0x23, 0x29) : WpfColor.FromArgb(0xFB, 0xFF, 0xFF, 0xFF));
-        SetThemeBrush("PopupBorderBrush", isDarkTheme ? WpfColor.FromArgb(0x40, 0xFF, 0xFF, 0xFF) : WpfColor.FromArgb(0x33, 0x00, 0x00, 0x00));
-        SetThemeBrush("PopupItemForegroundBrush", isDarkTheme ? WpfColor.FromRgb(0xE9, 0xEB, 0xEE) : WpfColor.FromRgb(0x1F, 0x23, 0x29));
-        SetThemeBrush("ToolForegroundBrush", isDarkTheme ? WpfColor.FromRgb(0xE9, 0xEB, 0xEE) : WpfColor.FromRgb(0x1F, 0x23, 0x29));
-        SetThemeBrush("ToolHoverBrush", isDarkTheme ? WpfColor.FromArgb(0x26, 0xFF, 0xFF, 0xFF) : WpfColor.FromArgb(0x14, 0x00, 0x00, 0x00));
-        SetThemeBrush("AccentBrush", WpfColor.FromRgb(0x12, 0xB7, 0xF5));
-        SetThemeBrush("AccentHoverBrush", WpfColor.FromRgb(0x28, 0xBE, 0xF7));
-        SetThemeBrush("CompleteBrush", isDarkTheme ? WpfColor.FromRgb(0x2F, 0xBF, 0x63) : WpfColor.FromRgb(0x1F, 0x9E, 0x55));
-        SetThemeBrush("CompleteHoverBrush", isDarkTheme ? WpfColor.FromRgb(0x3D, 0xD1, 0x70) : WpfColor.FromRgb(0x2A, 0xB5, 0x66));
-        SetThemeBrush("OptionHoverBrush", isDarkTheme ? WpfColor.FromArgb(0x24, 0xFF, 0xFF, 0xFF) : WpfColor.FromArgb(0x14, 0x00, 0x00, 0x00));
-        SetThemeBrush("SwatchHoverBrush", isDarkTheme ? WpfColor.FromArgb(0x1F, 0xFF, 0xFF, 0xFF) : WpfColor.FromArgb(0x12, 0x00, 0x00, 0x00));
-        SetThemeBrush("SwatchActiveBackgroundBrush", isDarkTheme ? WpfColor.FromArgb(0x1F, 0xFF, 0xFF, 0xFF) : WpfColor.FromArgb(0x12, 0x00, 0x00, 0x00));
-        SetThemeBrush("SwatchActiveHoverBrush", isDarkTheme ? WpfColor.FromArgb(0x2E, 0xFF, 0xFF, 0xFF) : WpfColor.FromArgb(0x1E, 0x00, 0x00, 0x00));
-        SetThemeBrush("OptionDotBrush", isDarkTheme ? WpfColor.FromRgb(0xFF, 0xFF, 0xFF) : WpfColor.FromRgb(0x1F, 0x23, 0x29));
-        SetThemeBrush("SwatchOutlineBrush", isDarkTheme ? WpfColor.FromArgb(0x66, 0xFF, 0xFF, 0xFF) : WpfColor.FromArgb(0x40, 0x00, 0x00, 0x00));
-        SetThemeBrush("PreviewBorderBrush", isDarkTheme ? WpfColor.FromArgb(0xE6, 0xFF, 0xFF, 0xFF) : WpfColor.FromArgb(0xCC, 0x1F, 0x23, 0x29));
-        SetThemeBrush("FontInputBackgroundBrush", isDarkTheme ? WpfColor.FromArgb(0x1F, 0xFF, 0xFF, 0xFF) : WpfColor.FromArgb(0x0F, 0x00, 0x00, 0x00));
-        SetThemeBrush("FontInputForegroundBrush", isDarkTheme ? WpfColor.FromRgb(0xFF, 0xFF, 0xFF) : WpfColor.FromRgb(0x1F, 0x23, 0x29));
-        SetThemeBrush("FontInputBorderBrush", isDarkTheme ? WpfColor.FromArgb(0x30, 0xFF, 0xFF, 0xFF) : WpfColor.FromArgb(0x33, 0x00, 0x00, 0x00));
-        SetThemeBrush("FontInputHoverBrush", isDarkTheme ? WpfColor.FromArgb(0x33, 0xFF, 0xFF, 0xFF) : WpfColor.FromArgb(0x1A, 0x00, 0x00, 0x00));
-        SetThemeBrush("FontInputFocusBackgroundBrush", isDarkTheme ? WpfColor.FromArgb(0x33, 0xFF, 0xFF, 0xFF) : WpfColor.FromArgb(0x1A, 0x00, 0x00, 0x00));
-        SetThemeBrush("SeparatorBrush", isDarkTheme ? WpfColor.FromArgb(0x2E, 0xFF, 0xFF, 0xFF) : WpfColor.FromArgb(0x22, 0x00, 0x00, 0x00));
-        SetThemeBrush("TextPrimaryBrush", isDarkTheme ? WpfColor.FromRgb(0xF5, 0xF6, 0xF7) : WpfColor.FromRgb(0x1F, 0x23, 0x29));
-        SetThemeBrush("TextSecondaryBrush", isDarkTheme ? WpfColor.FromArgb(0xB8, 0xFF, 0xFF, 0xFF) : WpfColor.FromArgb(0xCC, 0x1F, 0x23, 0x29));
-        SetThemeBrush("TextMutedBrush", isDarkTheme ? WpfColor.FromArgb(0x99, 0xFF, 0xFF, 0xFF) : WpfColor.FromArgb(0x99, 0x1F, 0x23, 0x29));
-        SetThemeBrush("TextTertiaryBrush", isDarkTheme ? WpfColor.FromArgb(0xA6, 0xFF, 0xFF, 0xFF) : WpfColor.FromArgb(0x99, 0x1F, 0x23, 0x29));
-        SetThemeBrush("MagnifierZoomBackgroundBrush", isDarkTheme ? WpfColor.FromRgb(0x0B, 0x0D, 0x10) : WpfColor.FromRgb(0xF1, 0xF3, 0xF5));
-        SetThemeBrush("MagnifierZoomBorderBrush", isDarkTheme ? WpfColor.FromArgb(0x33, 0xFF, 0xFF, 0xFF) : WpfColor.FromArgb(0x33, 0x00, 0x00, 0x00));
-        SetThemeBrush("SliderTrackBrush", isDarkTheme ? WpfColor.FromArgb(0x33, 0xFF, 0xFF, 0xFF) : WpfColor.FromArgb(0x33, 0x00, 0x00, 0x00));
-        SetThemeBrush("SliderThumbBrush", isDarkTheme ? WpfColor.FromRgb(0xF5, 0xF6, 0xF7) : WpfColor.FromRgb(0xFF, 0xFF, 0xFF));
-        SetThemeBrush("SliderThumbBorderBrush", WpfColor.FromRgb(0x12, 0xB7, 0xF5));
-        SetThemeBrush("InlineTextBackgroundBrush", isDarkTheme ? WpfColor.FromArgb(0x26, 0x00, 0x00, 0x00) : WpfColor.FromArgb(0x1A, 0xFF, 0xFF, 0xFF));
-        SetThemeBrush("InlineTextBorderBrush", WpfColor.FromArgb(0xCC, 0x12, 0xB7, 0xF5));
-        SetThemeBrush("ContextMenuBackgroundBrush", isDarkTheme ? WpfColor.FromArgb(0xF5, 0x1F, 0x23, 0x29) : WpfColor.FromArgb(0xFB, 0xFF, 0xFF, 0xFF));
-        SetThemeBrush("ContextMenuBorderBrush", isDarkTheme ? WpfColor.FromArgb(0x40, 0xFF, 0xFF, 0xFF) : WpfColor.FromArgb(0x33, 0x00, 0x00, 0x00));
-        SetThemeBrush("ContextMenuForegroundBrush", isDarkTheme ? WpfColor.FromRgb(0xF5, 0xF6, 0xF7) : WpfColor.FromRgb(0x1F, 0x23, 0x29));
-        SetThemeBrush("ContextMenuHoverBrush", isDarkTheme ? WpfColor.FromArgb(0x24, 0xFF, 0xFF, 0xFF) : WpfColor.FromArgb(0x14, 0x00, 0x00, 0x00));
-        SetThemeBrush("ContextMenuShortcutBrush", isDarkTheme ? WpfColor.FromArgb(0x99, 0xFF, 0xFF, 0xFF) : WpfColor.FromArgb(0x99, 0x1F, 0x23, 0x29));
-        SetThemeBrush("ContextMenuDisabledBrush", isDarkTheme ? WpfColor.FromArgb(0x66, 0xFF, 0xFF, 0xFF) : WpfColor.FromArgb(0x66, 0x1F, 0x23, 0x29));
-        SetThemeBrush("ContextMenuSeparatorBrush", isDarkTheme ? WpfColor.FromArgb(0x2E, 0xFF, 0xFF, 0xFF) : WpfColor.FromArgb(0x22, 0x00, 0x00, 0x00));
-        SetThemeBrush("ShapeCapsuleBackgroundBrush", isDarkTheme ? WpfColor.FromArgb(0xF0, 0x1D, 0x22, 0x29) : WpfColor.FromArgb(0xFA, 0xFF, 0xFF, 0xFF));
-        SetThemeBrush("ShapeCapsuleBorderBrush", isDarkTheme ? WpfColor.FromArgb(0x2E, 0xFF, 0xFF, 0xFF) : WpfColor.FromArgb(0x22, 0x1F, 0x23, 0x29));
-        SetThemeBrush("ShapeKeycapBackgroundBrush", isDarkTheme ? WpfColor.FromArgb(0x1A, 0xFF, 0xFF, 0xFF) : WpfColor.FromArgb(0x0F, 0x1F, 0x23, 0x29));
-        SetThemeBrush("ShapeKeycapBorderBrush", isDarkTheme ? WpfColor.FromArgb(0x2E, 0xFF, 0xFF, 0xFF) : WpfColor.FromArgb(0x26, 0x1F, 0x23, 0x29));
-        SetThemeBrush("ShapeKeycapForegroundBrush", isDarkTheme ? WpfColor.FromArgb(0xB8, 0xFF, 0xFF, 0xFF) : WpfColor.FromArgb(0xA6, 0x1F, 0x23, 0x29));
+        // 卡片与形状胶囊统一取自 OverlaySurface 冻结色板（深 #F51A1D23 / 浅 #F7FFFFFF），保证 6 个窗口同源。
+        SetThemeBrush("CardBackgroundBrush", t.OverlaySurface);
+        SetThemeBrush("ShapeCapsuleBackgroundBrush", t.OverlaySurface);
 
+        // 其余窗口级历史别名统一映射到 ThemePalette 标准 Token。
+        SetThemeBrush("CardBorderBrush", t.BorderStrong);
+        SetThemeBrush("ToolTipBackgroundBrush", t.OverlaySurface);
+        SetThemeBrush("ToolTipBorderBrush", t.OverlayBorder);
+        SetThemeBrush("ToolTipForegroundBrush", t.TextPrimary);
+        SetThemeBrush("PopupBackgroundBrush", t.OverlaySurface);
+        SetThemeBrush("PopupBorderBrush", t.OverlayBorder);
+        SetThemeBrush("PopupItemForegroundBrush", t.TextPrimary);
+        SetThemeBrush("ToolForegroundBrush", t.TextPrimary);
+        SetThemeBrush("ToolHoverBrush", t.SurfaceHover);
+        SetThemeBrush("AccentBrush", t.Accent);
+        SetThemeBrush("AccentHoverBrush", t.AccentHover);
+        SetThemeBrush("CompleteBrush", t.Accent);
+        SetThemeBrush("CompleteHoverBrush", t.AccentHover);
+        SetThemeBrush("OptionHoverBrush", t.SurfaceHover);
+        SetThemeBrush("SwatchHoverBrush", t.SurfaceHover);
+        SetThemeBrush("SwatchActiveBackgroundBrush", t.AccentSubtle);
+        SetThemeBrush("SwatchActiveHoverBrush", WpfColor.FromArgb(0x3D, t.Accent.R, t.Accent.G, t.Accent.B));
+        SetThemeBrush("OptionDotBrush", t.TextPrimary);
+        SetThemeBrush("SwatchOutlineBrush", t.BorderStrong);
+        SetThemeBrush("PreviewBorderBrush", t.BorderStrong);
+        SetThemeBrush("FontInputBackgroundBrush", t.SurfaceSecondary);
+        SetThemeBrush("FontInputForegroundBrush", t.TextPrimary);
+        SetThemeBrush("FontInputBorderBrush", t.BorderSubtle);
+        SetThemeBrush("FontInputHoverBrush", t.SurfaceHover);
+        SetThemeBrush("FontInputFocusBackgroundBrush", t.SurfaceElevated);
+        SetThemeBrush("SeparatorBrush", t.Divider);
+        SetThemeBrush("TextPrimaryBrush", t.TextPrimary);
+        SetThemeBrush("TextSecondaryBrush", t.TextSecondary);
+        SetThemeBrush("TextMutedBrush", t.TextMuted);
+        SetThemeBrush("TextTertiaryBrush", t.TextMuted);
+        SetThemeBrush("MagnifierZoomBackgroundBrush", t.SurfaceSecondary);
+        SetThemeBrush("MagnifierZoomBorderBrush", t.BorderStrong);
+        SetThemeBrush("SliderTrackBrush", t.BorderSubtle);
+        SetThemeBrush("SliderThumbBrush", t.AccentOnFill);
+        SetThemeBrush("SliderThumbBorderBrush", t.Accent);
+        SetThemeBrush("InlineTextBackgroundBrush", t.SurfaceElevated);
+        SetThemeBrush("InlineTextBorderBrush", t.AccentBorder);
+        SetThemeBrush("ContextMenuBackgroundBrush", t.OverlaySurface);
+        SetThemeBrush("ContextMenuBorderBrush", t.OverlayBorder);
+        SetThemeBrush("ContextMenuForegroundBrush", t.TextPrimary);
+        SetThemeBrush("ContextMenuHoverBrush", t.SurfaceHover);
+        SetThemeBrush("ContextMenuShortcutBrush", t.TextSecondary);
+        SetThemeBrush("ContextMenuDisabledBrush", t.TextMuted);
+        SetThemeBrush("ContextMenuSeparatorBrush", t.Divider);
+        SetThemeBrush("ShapeCapsuleBorderBrush", t.OverlayBorder);
+        SetThemeBrush("ShapeKeycapBackgroundBrush", t.SurfaceSecondary);
+        SetThemeBrush("ShapeKeycapBorderBrush", t.BorderSubtle);
+        SetThemeBrush("ShapeKeycapForegroundBrush", t.TextSecondary);
+
+        // 自绘层画刷/画笔随主题刷新（保持静态实例引用不变，原地替换为冻结新实例）。
+        DimBrush = CreateFrozenBrush(t.MaskDim);
+        AccentBrush = CreateFrozenBrush(t.SelectionBorder);
+        HoverAnchorBrush = CreateFrozenBrush(t.AccentBorder);
+        FlashSuccessBrush = CreateFrozenBrush(WithAlpha(t.Success, 0xE6));
+        FlashErrorBrush = CreateFrozenBrush(WithAlpha(t.Danger, 0xE6));
+        AccentPen = CreateFrozenPen(AccentBrush, 2.0);
+        HoverGlowPen = CreateFrozenPen(CreateFrozenBrush(WithAlpha(t.SelectionBorder, 0x38)), 6.0);
+        AnchorBorderPen = CreateFrozenPen(AccentBrush, 1.3);
+        PixelGridPen = CreateFrozenPen(CreateFrozenBrush(WithAlpha(t.TextPrimary, 0x20)), 1.0);
+        CrossPen = CreateFrozenPen(CreateFrozenBrush(t.Accent), 1.8);
+        CenterCellPen = CreateFrozenPen(CreateFrozenBrush(WithAlpha(t.AccentOnFill, 0xE6)), 1.25);
+        TextHoverDashPen = CreateTextHoverDashPen();
+        PolygonGuideDashPen = CreateShapeDashPen(CreateFrozenBrush(WithAlpha(t.AccentOnFill, 0xD0)), 1.0, 4.0, 3.0);
+        ShapeCloseDashPen = CreateShapeDashPen(AccentBrush, 1.6, 4.0, 3.0);
+        ShapeSelectionDashPen = CreateShapeDashPen(AccentBrush, 1.2, 4.0, 3.0);
+        ShapeHoverDashPen = CreateShapeDashPen(CreateFrozenBrush(WithAlpha(t.AccentBorder, 0xC8)), 1.25, 4.0, 3.0);
+        ShapeHandlePen = CreateFrozenPen(AccentBrush, 1.6);
+
+        // 高频移动浮层（放大镜/尺寸气泡/文字缩放气泡）彻底移除 DropShadowEffect，改用 1px 高对比描边。
+        SizeCapsule.Effect = null;
+        MagnifierCard.Effect = null;
+        TextEditSizeCapsule.Effect = null;
+
+        // 仅静态停靠浮条保留极轻性能阴影（Blur<=10, ShadowDepth<=2, Opacity<=0.22, Performance）。
         WpfColor lightShadow = WpfColor.FromRgb(0x1F, 0x23, 0x29);
-        SizeCapsule.Effect = CreateThemeShadow(10, 2, 0.32, 0.18, isDarkTheme, lightShadow);
-        MagnifierCard.Effect = CreateThemeShadow(18, 4, 0.5, 0.22, isDarkTheme, lightShadow);
-        ToolbarCard.Effect = CreateThemeShadow(16, 4, 0.42, 0.20, isDarkTheme, lightShadow);
-        OptionsCard.Effect = CreateThemeShadow(14, 3, 0.42, 0.20, isDarkTheme, lightShadow);
-        FontSizePopupCard.Effect = CreateThemeShadow(18, 4, 0.55, 0.24, isDarkTheme, lightShadow);
-        TextEditSizeCapsule.Effect = CreateThemeShadow(10, 2, 0.32, 0.18, isDarkTheme, lightShadow);
-        ShapeModeCapsule.Effect = CreateThemeShadow(14, 3, 0.38, 0.20, isDarkTheme, lightShadow);
+        ToolbarCard.Effect = CreateThemeShadow(10, 2, 0.20, 0.20, isDarkTheme, lightShadow);
+        OptionsCard.Effect = CreateThemeShadow(10, 2, 0.20, 0.20, isDarkTheme, lightShadow);
+        FontSizePopupCard.Effect = CreateThemeShadow(10, 2, 0.22, 0.22, isDarkTheme, lightShadow);
+        ShapeModeCapsule.Effect = CreateThemeShadow(10, 2, 0.20, 0.20, isDarkTheme, lightShadow);
 
         if (_layersReady)
         {
@@ -7230,8 +7369,22 @@ public partial class CaptureOverlayWindow : Window
         ShadowDepth = shadowDepth,
         Direction = 270,
         Opacity = isDarkTheme ? darkOpacity : lightOpacity,
-        Color = isDarkTheme ? WpfColor.FromRgb(0x00, 0x00, 0x00) : lightColor
+        Color = isDarkTheme ? WpfColor.FromRgb(0x00, 0x00, 0x00) : lightColor,
+        RenderingBias = RenderingBias.Performance
     };
+
+    private static WpfColor WithAlpha(WpfColor color, byte alpha) =>
+        WpfColor.FromArgb(alpha, color.R, color.G, color.B);
+
+    private static WpfColor Lighten(WpfColor color, double amount)
+    {
+        double t = Math.Clamp(amount, 0.0, 1.0);
+        return WpfColor.FromArgb(
+            color.A,
+            (byte)Math.Round(color.R + (255 - color.R) * t),
+            (byte)Math.Round(color.G + (255 - color.G) * t),
+            (byte)Math.Round(color.B + (255 - color.B) * t));
+    }
 
     private static bool IsFinitePoint(WpfPoint p) =>
         double.IsFinite(p.X) && double.IsFinite(p.Y);
@@ -7259,6 +7412,13 @@ public partial class CaptureOverlayWindow : Window
     private static SolidColorBrush CreateFrozenBrush(byte a, byte r, byte g, byte b)
     {
         var brush = new SolidColorBrush(WpfColor.FromArgb(a, r, g, b));
+        brush.Freeze();
+        return brush;
+    }
+
+    private static SolidColorBrush CreateFrozenBrush(WpfColor color)
+    {
+        var brush = new SolidColorBrush(color);
         brush.Freeze();
         return brush;
     }

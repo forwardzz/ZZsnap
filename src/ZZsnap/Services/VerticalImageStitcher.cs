@@ -1,3 +1,5 @@
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using ZZsnap.Models;
@@ -75,6 +77,13 @@ public sealed class VerticalImageStitcher
     private bool _stickyInitialized;
     private int _frameCount;
     private bool _isMaxHeightReached;
+    // 行指纹双缓冲：同一轮匹配中 prevFp / curFp 必须指向不同数组，跨轮复用避免每帧分配。
+    private readonly byte[][] _rowFingerprintBuffers = new byte[2][];
+    private int _nextRowFingerprintBuffer;
+    private int[]? _fingerprintBinStarts;
+    private int[]? _fingerprintBinCounts;
+    private int _fingerprintBinCacheWidth;
+    private int _fingerprintBinCacheBins;
 
     public VerticalImageStitcher(int maxHeight = 30000)
     {
@@ -534,25 +543,31 @@ public sealed class VerticalImageStitcher
         long diffSum = 0;
         long changedPixels = 0;
 
-        for (int y = 0; y < _height; y++)
+        unsafe
         {
-            int prevIndex = y * prevStride + startByte;
-            int curIndex = y * curStride + startByte;
-            int end = curIndex + validRowBytes;
-            for (; curIndex < end; curIndex += 4, prevIndex += 4)
+            fixed (byte* prevBase = prev)
+            fixed (byte* curBase = cur)
             {
-                int db = cur[curIndex] - prev[prevIndex];
-                int dg = cur[curIndex + 1] - prev[prevIndex + 1];
-                int dr = cur[curIndex + 2] - prev[prevIndex + 2];
-                if (db < 0) db = -db;
-                if (dg < 0) dg = -dg;
-                if (dr < 0) dr = -dr;
-                diffSum += db + dg + dr;
-                if (db > ChangedPixelChannelThreshold ||
-                    dg > ChangedPixelChannelThreshold ||
-                    dr > ChangedPixelChannelThreshold)
+                for (int y = 0; y < _height; y++)
                 {
-                    changedPixels++;
+                    byte* prevPixel = prevBase + (long)y * prevStride + startByte;
+                    byte* curPixel = curBase + (long)y * curStride + startByte;
+                    for (int x = 0; x < _compareWidth; x++, prevPixel += 4, curPixel += 4)
+                    {
+                        int db = curPixel[0] - prevPixel[0];
+                        int dg = curPixel[1] - prevPixel[1];
+                        int dr = curPixel[2] - prevPixel[2];
+                        if (db < 0) db = -db;
+                        if (dg < 0) dg = -dg;
+                        if (dr < 0) dr = -dr;
+                        diffSum += db + dg + dr;
+                        if (db > ChangedPixelChannelThreshold ||
+                            dg > ChangedPixelChannelThreshold ||
+                            dr > ChangedPixelChannelThreshold)
+                        {
+                            changedPixels++;
+                        }
+                    }
                 }
             }
         }
@@ -800,19 +815,26 @@ public sealed class VerticalImageStitcher
 
     private double RowMad(byte[] prev, int prevStride, byte[] cur, int curStride, int prevRow, int curRow)
     {
-        int prevIndex = prevRow * prevStride + _marginX * 4;
-        int curIndex = curRow * curStride + _marginX * 4;
-        int end = curIndex + _compareWidth * 4;
         long sum = 0;
-        for (; curIndex < end; curIndex += 4, prevIndex += 4)
+        int startByte = _marginX * 4;
+        unsafe
         {
-            int db = cur[curIndex] - prev[prevIndex];
-            int dg = cur[curIndex + 1] - prev[prevIndex + 1];
-            int dr = cur[curIndex + 2] - prev[prevIndex + 2];
-            if (db < 0) db = -db;
-            if (dg < 0) dg = -dg;
-            if (dr < 0) dr = -dr;
-            sum += db + dg + dr;
+            fixed (byte* prevBase = prev)
+            fixed (byte* curBase = cur)
+            {
+                byte* prevPixel = prevBase + (long)prevRow * prevStride + startByte;
+                byte* curPixel = curBase + (long)curRow * curStride + startByte;
+                for (int x = 0; x < _compareWidth; x++, prevPixel += 4, curPixel += 4)
+                {
+                    int db = curPixel[0] - prevPixel[0];
+                    int dg = curPixel[1] - prevPixel[1];
+                    int dr = curPixel[2] - prevPixel[2];
+                    if (db < 0) db = -db;
+                    if (dg < 0) dg = -dg;
+                    if (dr < 0) dr = -dr;
+                    sum += db + dg + dr;
+                }
+            }
         }
         return sum / (double)(_compareWidth * 3);
     }
@@ -829,8 +851,11 @@ public sealed class VerticalImageStitcher
         if (maxDy < minDy)
             return false;
 
-        BuildRowFingerprints(prev, prevStride, out byte[] prevFp);
-        BuildRowFingerprints(cur, curStride, out byte[] curFp);
+        int fingerprintBytes = checked(_height * _coarseBins * 3);
+        byte[] prevFp = AcquireRowFingerprintBuffer(fingerprintBytes);
+        byte[] curFp = AcquireRowFingerprintBuffer(fingerprintBytes);
+        BuildRowFingerprints(prev, prevStride, prevFp);
+        BuildRowFingerprints(cur, curStride, curFp);
 
         // 第一阶段：行指纹（32 个水平分箱 RGB 均值）粗搜，保留误差最小的 8 个候选。
         int[] topDy = new int[CoarseTopCandidates];
@@ -916,42 +941,85 @@ public sealed class VerticalImageStitcher
         return bestMad <= MatchAcceptThreshold;
     }
 
-    private void BuildRowFingerprints(byte[] pixels, int stride, out byte[] fingerprints)
+    private byte[] AcquireRowFingerprintBuffer(int requiredLength)
+    {
+        int slot = _nextRowFingerprintBuffer;
+        _nextRowFingerprintBuffer = slot ^ 1;
+        byte[]? buffer = _rowFingerprintBuffers[slot];
+        if (buffer is null || buffer.Length < requiredLength)
+        {
+            buffer = new byte[requiredLength];
+            _rowFingerprintBuffers[slot] = buffer;
+        }
+        return buffer;
+    }
+
+    private void EnsureFingerprintBins()
+    {
+        int bins = _coarseBins;
+        if (_fingerprintBinStarts is not null &&
+            _fingerprintBinCounts is not null &&
+            _fingerprintBinCacheWidth == _compareWidth &&
+            _fingerprintBinCacheBins == bins)
+            return;
+
+        int[] starts = new int[bins];
+        int[] counts = new int[bins];
+        for (int b = 0; b < bins; b++)
+        {
+            int bx0 = (int)((long)b * _compareWidth / bins);
+            int bx1 = (int)((long)(b + 1) * _compareWidth / bins);
+            if (bx1 <= bx0)
+                bx1 = bx0 + 1;
+            if (bx1 > _compareWidth)
+                bx1 = _compareWidth;
+            starts[b] = bx0;
+            counts[b] = bx1 - bx0;
+        }
+        _fingerprintBinStarts = starts;
+        _fingerprintBinCounts = counts;
+        _fingerprintBinCacheWidth = _compareWidth;
+        _fingerprintBinCacheBins = bins;
+    }
+
+    private void BuildRowFingerprints(byte[] pixels, int stride, byte[] fingerprints)
     {
         int bins = _coarseBins;
         int rowFpBytes = bins * 3;
-        byte[] result = new byte[checked(_height * rowFpBytes)];
+        EnsureFingerprintBins();
         int xStart = _marginX;
-        for (int y = 0; y < _height; y++)
+        int[] binStarts = _fingerprintBinStarts!;
+        int[] binCounts = _fingerprintBinCounts!;
+        unsafe
         {
-            int rowBase = y * stride + xStart * 4;
-            int fpBase = y * rowFpBytes;
-            for (int b = 0; b < bins; b++)
+            fixed (byte* pixelsBase = pixels)
+            fixed (byte* fpBasePtr = fingerprints)
             {
-                int bx0 = (int)((long)b * _compareWidth / bins);
-                int bx1 = (int)((long)(b + 1) * _compareWidth / bins);
-                if (bx1 <= bx0)
-                    bx1 = bx0 + 1;
-                if (bx1 > _compareWidth)
-                    bx1 = _compareWidth;
-                int count = bx1 - bx0;
-                long sumB = 0;
-                long sumG = 0;
-                long sumR = 0;
-                int index = rowBase + bx0 * 4;
-                for (int k = 0; k < count; k++, index += 4)
+                for (int y = 0; y < _height; y++)
                 {
-                    sumB += pixels[index];
-                    sumG += pixels[index + 1];
-                    sumR += pixels[index + 2];
+                    byte* rowBase = pixelsBase + (long)y * stride + xStart * 4;
+                    byte* fpRow = fpBasePtr + (long)y * rowFpBytes;
+                    for (int b = 0; b < bins; b++)
+                    {
+                        int count = binCounts[b];
+                        byte* pixel = rowBase + binStarts[b] * 4;
+                        long sumB = 0;
+                        long sumG = 0;
+                        long sumR = 0;
+                        for (int k = 0; k < count; k++, pixel += 4)
+                        {
+                            sumB += pixel[0];
+                            sumG += pixel[1];
+                            sumR += pixel[2];
+                        }
+                        int half = count / 2;
+                        fpRow[b * 3] = (byte)((sumB + half) / count);
+                        fpRow[b * 3 + 1] = (byte)((sumG + half) / count);
+                        fpRow[b * 3 + 2] = (byte)((sumR + half) / count);
+                    }
                 }
-                int half = count / 2;
-                result[fpBase + b * 3] = (byte)((sumB + half) / count);
-                result[fpBase + b * 3 + 1] = (byte)((sumG + half) / count);
-                result[fpBase + b * 3 + 2] = (byte)((sumR + half) / count);
             }
         }
-        fingerprints = result;
     }
 
     private double ComputeCoarseScore(byte[] prevFp, byte[] curFp, int activeTop, int activeBottom, int dy)
@@ -964,16 +1032,99 @@ public sealed class VerticalImageStitcher
         int rowStep = Math.Max(1, overlap / CoarseMaxSampleRows);
         long sum = 0;
         long count = 0;
-        for (int k = 0; k < overlap; k += rowStep)
+        unsafe
         {
-            int prevBase = (activeTop + dy + k) * rowFpBytes;
-            int curBase = (activeTop + k) * rowFpBytes;
-            for (int j = 0; j < rowFpBytes; j++)
+            fixed (byte* prevBasePtr = prevFp)
+            fixed (byte* curBasePtr = curFp)
             {
-                int diff = curFp[curBase + j] - prevFp[prevBase + j];
-                sum += diff < 0 ? -diff : diff;
+                if (Avx2.IsSupported)
+                {
+                    Vector256<uint> accumulator256 = Vector256<uint>.Zero;
+                    Vector128<uint> accumulator128 = Vector128<uint>.Zero;
+                    long scalarSum = 0;
+                    for (int k = 0; k < overlap; k += rowStep)
+                    {
+                        byte* prevRow = prevBasePtr + (long)(activeTop + dy + k) * rowFpBytes;
+                        byte* curRow = curBasePtr + (long)(activeTop + k) * rowFpBytes;
+                        int j = 0;
+                        for (; j <= rowFpBytes - 32; j += 32)
+                        {
+                            Vector256<byte> a = Avx.LoadVector256(curRow + j);
+                            Vector256<byte> b = Avx.LoadVector256(prevRow + j);
+                            Vector256<ushort> sad = Avx2.SumAbsoluteDifferences(a, b);
+                            var (lower, upper) = Vector256.Widen(sad);
+                            accumulator256 += lower + upper;
+                        }
+                        if (j <= rowFpBytes - 16)
+                        {
+                            Vector128<byte> a = Sse2.LoadVector128(curRow + j);
+                            Vector128<byte> b = Sse2.LoadVector128(prevRow + j);
+                            Vector128<ushort> sad = Sse2.SumAbsoluteDifferences(a, b);
+                            var (lower, upper) = Vector128.Widen(sad);
+                            accumulator128 += lower + upper;
+                            j += 16;
+                        }
+                        for (; j < rowFpBytes; j++)
+                        {
+                            int diff = curRow[j] - prevRow[j];
+                            scalarSum += diff < 0 ? -diff : diff;
+                        }
+                        count += rowFpBytes;
+                    }
+
+                    Vector128<uint> combined = accumulator256.GetLower() + accumulator256.GetUpper() + accumulator128;
+                    ulong vectorSum = combined.GetElement(0);
+                    vectorSum += combined.GetElement(1);
+                    vectorSum += combined.GetElement(2);
+                    vectorSum += combined.GetElement(3);
+                    sum = scalarSum + (long)vectorSum;
+                }
+                else if (Sse2.IsSupported)
+                {
+                    Vector128<uint> accumulator128 = Vector128<uint>.Zero;
+                    long scalarSum = 0;
+                    for (int k = 0; k < overlap; k += rowStep)
+                    {
+                        byte* prevRow = prevBasePtr + (long)(activeTop + dy + k) * rowFpBytes;
+                        byte* curRow = curBasePtr + (long)(activeTop + k) * rowFpBytes;
+                        int j = 0;
+                        for (; j <= rowFpBytes - 16; j += 16)
+                        {
+                            Vector128<byte> a = Sse2.LoadVector128(curRow + j);
+                            Vector128<byte> b = Sse2.LoadVector128(prevRow + j);
+                            Vector128<ushort> sad = Sse2.SumAbsoluteDifferences(a, b);
+                            var (lower, upper) = Vector128.Widen(sad);
+                            accumulator128 += lower + upper;
+                        }
+                        for (; j < rowFpBytes; j++)
+                        {
+                            int diff = curRow[j] - prevRow[j];
+                            scalarSum += diff < 0 ? -diff : diff;
+                        }
+                        count += rowFpBytes;
+                    }
+
+                    ulong vectorSum = accumulator128.GetElement(0);
+                    vectorSum += accumulator128.GetElement(1);
+                    vectorSum += accumulator128.GetElement(2);
+                    vectorSum += accumulator128.GetElement(3);
+                    sum = scalarSum + (long)vectorSum;
+                }
+                else
+                {
+                    for (int k = 0; k < overlap; k += rowStep)
+                    {
+                        byte* prevRow = prevBasePtr + (long)(activeTop + dy + k) * rowFpBytes;
+                        byte* curRow = curBasePtr + (long)(activeTop + k) * rowFpBytes;
+                        for (int j = 0; j < rowFpBytes; j++)
+                        {
+                            int diff = curRow[j] - prevRow[j];
+                            sum += diff < 0 ? -diff : diff;
+                        }
+                        count += rowFpBytes;
+                    }
+                }
             }
-            count += rowFpBytes;
         }
         return count > 0 ? sum / (double)count : double.PositiveInfinity;
     }
@@ -1003,32 +1154,38 @@ public sealed class VerticalImageStitcher
         long diffSum = 0;
         long lumaSum = 0;
         long lumaSquareSum = 0;
-        for (int r = 0; r < rows; r++)
+        int advance = stepX * 4;
+        unsafe
         {
-            int k = r * stepY;
-            int prevIndex = (activeTop + dy + k) * prevStride + startByte;
-            int curIndex = (activeTop + k) * curStride + startByte;
-            for (int c = 0; c < cols; c++)
+            fixed (byte* prevBase = prev)
+            fixed (byte* curBase = cur)
             {
-                int db = cur[curIndex] - prev[prevIndex];
-                int dg = cur[curIndex + 1] - prev[prevIndex + 1];
-                int dr = cur[curIndex + 2] - prev[prevIndex + 2];
-                if (db < 0) db = -db;
-                if (dg < 0) dg = -dg;
-                if (dr < 0) dr = -dr;
-                diffSum += db + dg + dr;
+                for (int r = 0; r < rows; r++)
+                {
+                    int k = r * stepY;
+                    byte* prevPixel = prevBase + (long)(activeTop + dy + k) * prevStride + startByte;
+                    byte* curPixel = curBase + (long)(activeTop + k) * curStride + startByte;
+                    for (int c = 0; c < cols; c++, prevPixel += advance, curPixel += advance)
+                    {
+                        int db = curPixel[0] - prevPixel[0];
+                        int dg = curPixel[1] - prevPixel[1];
+                        int dr = curPixel[2] - prevPixel[2];
+                        if (db < 0) db = -db;
+                        if (dg < 0) dg = -dg;
+                        if (dr < 0) dr = -dr;
+                        diffSum += db + dg + dr;
 
-                int luma = (cur[curIndex + 2] * 77 + cur[curIndex + 1] * 150 + cur[curIndex] * 29) >> 8;
-                lumaSum += luma;
-                lumaSquareSum += (long)luma * luma;
-                prevIndex += stepX * 4;
-                curIndex += stepX * 4;
-            }
+                        int luma = (curPixel[2] * 77 + curPixel[1] * 150 + curPixel[0] * 29) >> 8;
+                        lumaSum += luma;
+                        lumaSquareSum += (long)luma * luma;
+                    }
 
-            if (canAbort && diffSum > abortAbove * totalComponents)
-            {
-                aborted = true;
-                return double.PositiveInfinity;
+                    if (canAbort && diffSum > abortAbove * totalComponents)
+                    {
+                        aborted = true;
+                        return double.PositiveInfinity;
+                    }
+                }
             }
         }
 

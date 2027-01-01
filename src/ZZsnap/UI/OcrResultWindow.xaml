@@ -1,4 +1,4 @@
-<Window x:Class="ZZsnap.UI.OcrResultWindow"
+﻿<Window x:Class="ZZsnap.UI.OcrResultWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="文字识别（离线）"
@@ -7,44 +7,21 @@
         ResizeMode="CanResize"
         UseLayoutRounding="True" SnapsToDevicePixels="True"
         TextOptions.TextFormattingMode="Display"
-        FontFamily="Microsoft YaHei UI"
+        FontFamily="{DynamicResource UiFontFamily}"
         Foreground="{DynamicResource TextPrimaryBrush}"
-        Background="{DynamicResource WindowBackgroundBrush}"
+        Background="{DynamicResource WindowBackdropBrush}"
         PreviewKeyDown="Window_PreviewKeyDown">
     <Window.Resources>
-        <!-- 主题画刷：ApplyTheme 在运行时同步更新的 7 个核心画刷 -->
-        <SolidColorBrush x:Key="WindowBackgroundBrush" Color="#FFF3F5F8" />
-        <SolidColorBrush x:Key="SurfaceBrush" Color="#FFFFFFFF" />
-        <SolidColorBrush x:Key="BorderBrush" Color="#FFDDE2E9" />
-        <SolidColorBrush x:Key="TextPrimaryBrush" Color="#FF1F2329" />
-        <SolidColorBrush x:Key="TextSecondaryBrush" Color="#FF6B7280" />
-        <SolidColorBrush x:Key="InputBackgroundBrush" Color="#FFFFFFFF" />
-        <SolidColorBrush x:Key="ButtonHoverBrush" Color="#FFEAF2FB" />
-
-        <SolidColorBrush x:Key="FieldBorderBrush" Color="#FFD2D8E0" />
-        <SolidColorBrush x:Key="SeparatorBrush" Color="#FFE8ECF1" />
-        <SolidColorBrush x:Key="BadgeBackgroundBrush" Color="#FFEAF7FD" />
-        <SolidColorBrush x:Key="AccentBrush" Color="#FF12B7F5" />
-        <SolidColorBrush x:Key="AccentHoverBrush" Color="#FF0EA5E0" />
-        <SolidColorBrush x:Key="AccentPressedBrush" Color="#FF0B8FC5" />
-        <SolidColorBrush x:Key="SuccessBrush" Color="#FF1F9E57" />
-        <SolidColorBrush x:Key="DangerBrush" Color="#FFD93036" />
-        <SolidColorBrush x:Key="ImageBackdropBrush" Color="#FFEDF0F4" />
-        <SolidColorBrush x:Key="OverlayBoxStrokeBrush" Color="#FF12B7F5" />
-        <SolidColorBrush x:Key="OverlayBoxFillBrush" Color="#1F12B7F5" />
-        <SolidColorBrush x:Key="OverlayBoxActiveFillBrush" Color="#5912B7F5" />
-
-        <!-- 次级按钮：36×32，圆角 6，悬停用 ButtonHoverBrush，主题切换实时生效 -->
         <Style x:Key="SecondaryButtonStyle" TargetType="{x:Type Button}">
             <Setter Property="Height" Value="32" />
             <Setter Property="MinWidth" Value="84" />
             <Setter Property="Padding" Value="14,0" />
-            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
+            <Setter Property="Background" Value="{DynamicResource SurfacePrimaryBrush}" />
             <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource FieldBorderBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtleBrush}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="FontSize" Value="12.5" />
-            <Setter Property="FontFamily" Value="Microsoft YaHei UI" />
+            <Setter Property="FontFamily" Value="{DynamicResource UiFontFamily}" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="SnapsToDevicePixels" Value="True" />
             <Setter Property="FocusVisualStyle" Value="{x:Null}" />
@@ -54,20 +31,20 @@
                         <Border x:Name="Bg" Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
-                                CornerRadius="6" SnapsToDevicePixels="True">
+                                CornerRadius="{DynamicResource ControlCornerRadius}" SnapsToDevicePixels="True">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
                                               Margin="{TemplateBinding Padding}" RecognizesAccessKey="True" />
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bg" Property="Background" Value="{DynamicResource ButtonHoverBrush}" />
-                                <Setter TargetName="Bg" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                                <Setter TargetName="Bg" Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
+                                <Setter TargetName="Bg" Property="BorderBrush" Value="{DynamicResource BorderStrongBrush}" />
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Bg" Property="Opacity" Value="0.78" />
+                                <Setter TargetName="Bg" Property="Background" Value="{DynamicResource SurfacePressedBrush}" />
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
-                                <Setter TargetName="Bg" Property="Opacity" Value="0.45" />
+                                <Setter TargetName="Bg" Property="Opacity" Value="0.42" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -75,24 +52,23 @@
             </Setter>
         </Style>
 
-        <!-- 主按钮：品牌蓝底、白字 -->
         <Style x:Key="PrimaryButtonStyle" TargetType="{x:Type Button}">
             <Setter Property="Height" Value="32" />
             <Setter Property="MinWidth" Value="96" />
             <Setter Property="Padding" Value="16,0" />
             <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
-            <Setter Property="Foreground" Value="#FFFFFFFF" />
+            <Setter Property="Foreground" Value="{DynamicResource AccentOnFillBrush}" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="FontSize" Value="12.5" />
             <Setter Property="FontWeight" Value="SemiBold" />
-            <Setter Property="FontFamily" Value="Microsoft YaHei UI" />
+            <Setter Property="FontFamily" Value="{DynamicResource UiFontFamily}" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="SnapsToDevicePixels" Value="True" />
             <Setter Property="FocusVisualStyle" Value="{x:Null}" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="{x:Type Button}">
-                        <Border x:Name="Bg" Background="{TemplateBinding Background}" CornerRadius="6" SnapsToDevicePixels="True">
+                        <Border x:Name="Bg" Background="{TemplateBinding Background}" CornerRadius="{DynamicResource ControlCornerRadius}" SnapsToDevicePixels="True">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
                                               Margin="{TemplateBinding Padding}" RecognizesAccessKey="True" />
                         </Border>
@@ -104,7 +80,7 @@
                                 <Setter TargetName="Bg" Property="Background" Value="{DynamicResource AccentPressedBrush}" />
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
-                                <Setter TargetName="Bg" Property="Opacity" Value="0.45" />
+                                <Setter TargetName="Bg" Property="Opacity" Value="0.42" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -112,7 +88,6 @@
             </Setter>
         </Style>
 
-        <!-- 语言下拉项：主题化前景与高亮 -->
         <Style x:Key="LanguageComboBoxItemStyle" TargetType="{x:Type ComboBoxItem}">
             <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
             <Setter Property="FontSize" Value="12.5" />
@@ -121,16 +96,16 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="{x:Type ComboBoxItem}">
-                        <Border x:Name="ItemBorder" Background="Transparent" CornerRadius="4"
+                        <Border x:Name="ItemBorder" Background="Transparent" CornerRadius="{DynamicResource BadgeCornerRadius}"
                                 Padding="{TemplateBinding Padding}" SnapsToDevicePixels="True">
                             <ContentPresenter />
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsHighlighted" Value="True">
-                                <Setter TargetName="ItemBorder" Property="Background" Value="{DynamicResource ButtonHoverBrush}" />
+                                <Setter TargetName="ItemBorder" Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
                             </Trigger>
                             <Trigger Property="IsSelected" Value="True">
-                                <Setter TargetName="ItemBorder" Property="Background" Value="{DynamicResource ButtonHoverBrush}" />
+                                <Setter TargetName="ItemBorder" Property="Background" Value="{DynamicResource AccentSubtleBrush}" />
                                 <Setter Property="FontWeight" Value="SemiBold" />
                             </Trigger>
                         </ControlTemplate.Triggers>
@@ -139,13 +114,12 @@
             </Setter>
         </Style>
 
-        <!-- 主题化只读下拉：圆角 6、品牌蓝描边悬停、暗色下依然清晰 -->
         <Style x:Key="LanguageComboBoxStyle" TargetType="{x:Type ComboBox}">
             <Setter Property="Height" Value="30" />
             <Setter Property="FontSize" Value="12.5" />
             <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
             <Setter Property="Background" Value="{DynamicResource InputBackgroundBrush}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource FieldBorderBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtleBrush}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="SnapsToDevicePixels" Value="True" />
@@ -158,11 +132,11 @@
                             <Border x:Name="RootBorder" Background="{TemplateBinding Background}"
                                     BorderBrush="{TemplateBinding BorderBrush}"
                                     BorderThickness="{TemplateBinding BorderThickness}"
-                                    CornerRadius="6" SnapsToDevicePixels="True">
+                                    CornerRadius="{DynamicResource ControlCornerRadius}" SnapsToDevicePixels="True">
                                 <Grid>
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="24" />
+                                        <ColumnDefinition Width="26" />
                                     </Grid.ColumnDefinitions>
                                     <ContentPresenter x:Name="ContentSite" Grid.Column="0" Margin="10,0,2,0"
                                                       VerticalAlignment="Center" HorizontalAlignment="Left"
@@ -186,12 +160,9 @@
                             <Popup x:Name="PART_Popup" Placement="Bottom" VerticalOffset="2" StaysOpen="False"
                                    AllowsTransparency="True" Focusable="False" PopupAnimation="Fade"
                                    IsOpen="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
-                                <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource FieldBorderBrush}"
-                                        BorderThickness="1" CornerRadius="6" Padding="3" Margin="0,0,6,6"
+                                <Border Background="{DynamicResource SurfaceElevatedBrush}" BorderBrush="{DynamicResource BorderStrongBrush}"
+                                        BorderThickness="1" CornerRadius="{DynamicResource ControlCornerRadius}" Padding="3"
                                         MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}">
-                                    <Border.Effect>
-                                        <DropShadowEffect BlurRadius="10" ShadowDepth="2" Opacity="0.18" Color="#FF000000" />
-                                    </Border.Effect>
                                     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" MaxHeight="280">
                                         <ItemsPresenter />
                                     </ScrollViewer>
@@ -200,7 +171,7 @@
                         </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="RootBorder" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                                <Setter TargetName="RootBorder" Property="BorderBrush" Value="{DynamicResource BorderStrongBrush}" />
                             </Trigger>
                             <Trigger Property="IsDropDownOpen" Value="True">
                                 <Setter TargetName="RootBorder" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
@@ -223,8 +194,8 @@
         </Grid.RowDefinitions>
 
         <!-- 顶部栏 -->
-        <Border Grid.Row="0" Background="{DynamicResource SurfaceBrush}"
-                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1">
+        <Border Grid.Row="0" Background="{DynamicResource SurfacePrimaryBrush}"
+                BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,0,0,1" SnapsToDevicePixels="True">
             <Grid Margin="16,0">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
@@ -232,16 +203,19 @@
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <TextBlock Grid.Column="0" Text="文字识别（离线）" FontSize="15.5" FontWeight="SemiBold"
-                           Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
+                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Width="3" Height="16" CornerRadius="1.5" Background="{DynamicResource AccentBrush}" Margin="0,0,10,0" />
+                    <TextBlock Text="文字识别（离线）" FontSize="15" FontWeight="SemiBold"
+                               Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
+                </StackPanel>
                 <Border x:Name="StatusBadge" Grid.Column="1" HorizontalAlignment="Left" VerticalAlignment="Center"
-                        Margin="12,0,8,0" Padding="10,4" CornerRadius="10" BorderThickness="1"
-                        Background="{DynamicResource BadgeBackgroundBrush}" BorderBrush="{DynamicResource BorderBrush}"
-                        MaxWidth="360">
+                        Margin="14,0,8,0" Padding="9,3" CornerRadius="{DynamicResource BadgeCornerRadius}" BorderThickness="1"
+                        Background="{DynamicResource BadgeBackgroundBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}"
+                        MaxWidth="360" SnapsToDevicePixels="True">
                     <StackPanel Orientation="Horizontal">
-                        <Ellipse x:Name="StatusDot" Width="7" Height="7" Fill="{DynamicResource TextSecondaryBrush}"
+                        <Ellipse x:Name="StatusDot" Width="6" Height="6" Fill="{DynamicResource TextSecondaryBrush}"
                                  VerticalAlignment="Center" Margin="0,0,6,0" />
-                        <TextBlock x:Name="StatusText" Text="准备中" FontSize="12"
+                        <TextBlock x:Name="StatusText" Text="准备中" FontSize="11.5" FontFamily="{DynamicResource MonoFontFamily}"
                                    Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis"
                                    VerticalAlignment="Center" />
                     </StackPanel>
@@ -270,9 +244,10 @@
             </Grid.ColumnDefinitions>
 
             <!-- 左：原图自适应缩放预览 + 识别框叠加 -->
-            <Border Grid.Column="0" Background="{DynamicResource ImageBackdropBrush}"
-                    BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="10"
-                    ClipToBounds="True">
+            <Border Grid.Column="0" Background="{DynamicResource SurfaceSecondaryBrush}"
+                    BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
+                    CornerRadius="{DynamicResource CardCornerRadius}" Padding="10"
+                    ClipToBounds="True" SnapsToDevicePixels="True">
                 <Viewbox x:Name="PreviewViewbox" Stretch="Uniform" StretchDirection="Both" HorizontalAlignment="Stretch"
                          VerticalAlignment="Stretch" RenderOptions.BitmapScalingMode="HighQuality" SnapsToDevicePixels="True">
                     <Grid x:Name="PreviewCanvasHost" Background="Transparent">
@@ -292,12 +267,13 @@
                 <TextBox x:Name="EditorTextBox" AcceptsReturn="True" TextWrapping="Wrap"
                          VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                          Background="{DynamicResource InputBackgroundBrush}" Foreground="{DynamicResource TextPrimaryBrush}"
-                         BorderBrush="{DynamicResource FieldBorderBrush}" BorderThickness="1"
-                         Padding="12,10" FontFamily="Microsoft YaHei UI" FontSize="14"
+                         BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
+                         Padding="12,10" FontFamily="{DynamicResource UiFontFamily}" FontSize="14"
                          CaretBrush="{DynamicResource AccentBrush}" SelectionBrush="{DynamicResource AccentBrush}"
                          SelectionOpacity="0.35" SpellCheck.IsEnabled="False" />
-                <Border x:Name="LoadingOverlay" Visibility="Collapsed" CornerRadius="8"
-                        Background="{DynamicResource InputBackgroundBrush}" BorderBrush="{DynamicResource FieldBorderBrush}"
+                <Border x:Name="LoadingOverlay" Visibility="Collapsed"
+                        CornerRadius="{DynamicResource CardCornerRadius}"
+                        Background="{DynamicResource OverlaySurfaceBrush}" BorderBrush="{DynamicResource OverlayBorderBrush}"
                         BorderThickness="1" Opacity="0.94">
                     <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
                         <TextBlock Text="正在识别文字…" FontSize="13" FontWeight="SemiBold"
@@ -310,15 +286,16 @@
         </Grid>
 
         <!-- 底部操作栏 -->
-        <Border Grid.Row="2" Background="{DynamicResource SurfaceBrush}"
-                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0">
+        <Border Grid.Row="2" Background="{DynamicResource SurfacePrimaryBrush}"
+                BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,1,0,0" SnapsToDevicePixels="True">
             <Grid Margin="16,0">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <TextBlock x:Name="FeedbackText" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0"
-                           FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"
+                           FontSize="11.5" FontFamily="{DynamicResource MonoFontFamily}"
+                           Foreground="{DynamicResource TextSecondaryBrush}"
                            TextTrimming="CharacterEllipsis" Text="Ctrl+C 复制全部 · Ctrl+S 导出 TXT · Esc 关闭" />
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                     <Button x:Name="CopyButton" Content="一键复制" Style="{StaticResource PrimaryButtonStyle}"

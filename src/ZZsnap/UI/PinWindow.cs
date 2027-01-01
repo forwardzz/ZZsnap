@@ -476,7 +476,8 @@ public partial class PinWindow : Form
         TopMost = true;
         KeyPreview = true;
         Text = "ZZsnap 贴图";
-        BackColor = Color.FromArgb(0x10, 0x12, 0x16);
+        ThemeTokens pinTheme = ThemePalette.Get(_isDarkTheme);
+        BackColor = Color.FromArgb(pinTheme.WindowBackdrop.R, pinTheme.WindowBackdrop.G, pinTheme.WindowBackdrop.B);
         DoubleBuffered = true;
         ContextMenuStrip = _contextMenu;
         SetStyle(
@@ -537,6 +538,8 @@ public partial class PinWindow : Form
     {
         _isDarkTheme = isDarkTheme;
         if (_closed || IsDisposed) return;
+        ThemeTokens pinTheme = ThemePalette.Get(isDarkTheme);
+        BackColor = Color.FromArgb(pinTheme.WindowBackdrop.R, pinTheme.WindowBackdrop.G, pinTheme.WindowBackdrop.B);
         try { _quickAnnotateBar?.ApplyTheme(isDarkTheme); } catch { /* 浮条可能正在关闭 */ }
         if (IsHandleCreated) RenderAndValidate(_windowWidth, _windowHeight);
     }

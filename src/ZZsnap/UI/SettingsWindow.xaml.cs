@@ -22,10 +22,6 @@ namespace ZZsnap.UI;
 /// </summary>
 public partial class SettingsWindow : Window
 {
-    private static readonly SolidColorBrush HintInfoBrush = new(WpfColor.FromRgb(0x6B, 0x72, 0x80));
-    private static readonly SolidColorBrush HintSuccessBrush = new(WpfColor.FromRgb(0x0B, 0x8F, 0xC5));
-    private static readonly SolidColorBrush HintErrorBrush = new(WpfColor.FromRgb(0xE5, 0x48, 0x4D));
-
     private const string AutoOcrLanguageTag = "auto";
     private static readonly int[] DefaultScrollMaxHeightPresets = { 15000, 30000, 45000, 60000 };
     private static readonly string[] ScrollMaxHeightLabels = { "15000 px", "30000 px", "45000 px", "60000 px" };
@@ -37,9 +33,13 @@ public partial class SettingsWindow : Window
     private int _hotkeyVirtualKey;
     private HotkeyModifiers _pinHotkeyModifiers;
     private int _pinHotkeyVirtualKey;
+    private bool _isDarkTheme = true;
 
     /// <summary>点击「保存」后的新配置；取消或直接关闭窗口时为 null。</summary>
     public AppSettings? UpdatedSettings { get; private set; }
+
+    /// <summary>当前设置窗口是否处于深色主题（切换外观下拉框时实时更新）。</summary>
+    public bool IsDarkTheme => _isDarkTheme;
 
     public SettingsWindow(AppSettings currentSettings, IReadOnlyList<OcrLanguageOption>? availableOcrLanguages = null)
     {
@@ -51,12 +51,45 @@ public partial class SettingsWindow : Window
         _pinHotkeyVirtualKey = _original.PinHotkeyVirtualKey;
         InitializeComponent();
         AppIconProvider.TryApplyWindowIcon(this);
+        ApplyTheme(ThemePalette.ResolveIsDark(_original.ThemeMode));
+        ThemeModeComboBox.SelectionChanged += ThemeModeComboBox_SelectionChanged;
         // 窗口内容区以外的固定高度（自绘标题栏、外边距与底部操作栏）共 136 DIP；
         // 按工作区高度扣除固定开销，1080p 100% 可一屏完整展示，更小/高缩放工作区自动出现滚动条且窗口不越界。
         ContentScrollViewer.MaxHeight = Math.Max(220, SystemParameters.WorkArea.Height - 136);
         PopulateOcrLanguages(availableOcrLanguages);
         PopulateScrollOptionCombos();
         LoadFromSettings(_original);
+    }
+
+    /// <summary>
+    /// 实时切换设置窗口自身的深 / 浅主题：把当前主题的全部 Token 冻结画刷写入窗口级资源，
+    /// XAML 中所有 DynamicResource 绑定立即重绘，实现外观下拉框的所见即所得预览。
+    /// </summary>
+    public void ApplyTheme(bool isDarkTheme)
+    {
+        _isDarkTheme = isDarkTheme;
+        ThemePalette.ApplyToResources(Resources, isDarkTheme);
+        IntPtr hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero)
+            ThemePalette.ApplyWindowChromeTheme(hwnd, isDarkTheme);
+    }
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        ThemePalette.ApplyWindowChromeTheme(new System.Windows.Interop.WindowInteropHelper(this).Handle, _isDarkTheme);
+    }
+
+    private void ThemeModeComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (ThemeModeComboBox is null || !IsInitialized) return;
+        AppThemeMode mode = ThemeModeComboBox.SelectedIndex switch
+        {
+            1 => AppThemeMode.Light,
+            2 => AppThemeMode.System,
+            _ => AppThemeMode.Dark
+        };
+        ApplyTheme(ThemePalette.ResolveIsDark(mode));
     }
 
     private void LoadFromSettings(AppSettings settings)
@@ -642,12 +675,13 @@ public partial class SettingsWindow : Window
     private static void SetHint(TextBlock target, string message, HintKind kind)
     {
         target.Text = message;
-        target.Foreground = kind switch
+        string resourceKey = kind switch
         {
-            HintKind.Success => HintSuccessBrush,
-            HintKind.Error => HintErrorBrush,
-            _ => HintInfoBrush
+            HintKind.Success => "SuccessBrush",
+            HintKind.Error => "DangerBrush",
+            _ => "TextSecondaryBrush"
         };
+        target.SetResourceReference(TextBlock.ForegroundProperty, resourceKey);
     }
 
     private void ShowError(string message)

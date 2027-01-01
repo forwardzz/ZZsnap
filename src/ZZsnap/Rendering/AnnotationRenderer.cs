@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using ZZsnap.Models;
 using ZZsnap.Services;
 
@@ -1265,165 +1266,384 @@ public static class AnnotationRenderer
         if (!double.IsFinite(radius) || radius <= 0)
             radius = Math.Max(1.0, block * 0.75);
         radius = Math.Min(radius, 100000.0);
-        double radiusSquared = radius * radius;
 
         bool hasPixels = TryGetDesktopPixels(desktop, out int imageWidth, out int imageHeight, out int stride, out byte[] pixels);
         double fallbackWidth = block * scaleX;
         double fallbackHeight = block * scaleY;
         double step = Math.Clamp(radius * 0.25, 0.5, Math.Max(0.5, block * 0.5));
 
-        var visited = new HashSet<long>();
-        var pixelBrushCache = new Dictionary<int, SolidColorBrush>();
-
-        void Stamp(double px, double py)
+        // 几何缓存只结算“新追加的点”，逐帧渲染只遍历已发现格位；像素均值与冻结画刷另按桌面像素数组缓存。
+        MosaicGeometrySnapshot geometry = GetMosaicGeometry(mosaic, points, block, radius, step);
+        MosaicCell[] cells = geometry.Cells;
+        int cellCount = geometry.Count;
+        for (int ci = 0; ci < cellCount; ci++)
         {
-            double minX = px - radius;
-            double maxX = px + radius;
-            double minY = py - radius;
-            double maxY = py + radius;
-
-            double gx0d = Math.Floor(minX / block);
-            double gx1d = Math.Floor(maxX / block);
-            double gy0d = Math.Floor(minY / block);
-            double gy1d = Math.Floor(maxY / block);
-            if (!double.IsFinite(gx0d) || !double.IsFinite(gx1d) || !double.IsFinite(gy0d) || !double.IsFinite(gy1d) ||
-                gx0d < int.MinValue || gx1d > int.MaxValue || gy0d < int.MinValue || gy1d > int.MaxValue)
-                return;
-
-            int gx0 = (int)gx0d;
-            int gx1 = (int)gx1d;
-            int gy0 = (int)gy0d;
-            int gy1 = (int)gy1d;
-
-            for (int gy = gy0; gy <= gy1; gy++)
+            MosaicCell cell = cells[ci];
+            if (hasPixels)
             {
-                double top = (double)gy * block;
-                double bottom = top + block;
-                double nearestY = Math.Clamp(py, top, bottom);
-                double deltaY = py - nearestY;
-                for (int gx = gx0; gx <= gx1; gx++)
-                {
-                    double left = (double)gx * block;
-                    double right = left + block;
-                    double nearestX = Math.Clamp(px, left, right);
-                    double deltaX = px - nearestX;
-                    if (deltaX * deltaX + deltaY * deltaY > radiusSquared)
-                        continue;
+                MosaicCellSample sample = GetMosaicCellSample(
+                    pixels, imageWidth, imageHeight, stride, block, cell.Gx, cell.Gy);
+                if (!sample.Valid)
+                    continue;
 
-                    long key = ((long)gx << 32) | (uint)gy;
-                    if (!visited.Add(key))
-                        continue;
+                double rx = (sample.Sx0 - offsetX) * scaleX;
+                double ry = (sample.Sy0 - offsetY) * scaleY;
+                double rw = (sample.Sx1 - sample.Sx0) * scaleX;
+                double rh = (sample.Sy1 - sample.Sy0) * scaleY;
+                if (!(rw > 0) || !(rh > 0) || !IsFinite(rx) || !IsFinite(ry))
+                    continue;
 
-                    if (hasPixels)
-                    {
-                        long cellLeft = (long)gx * block;
-                        long cellTop = (long)gy * block;
-                        long cellRight = cellLeft + block;
-                        long cellBottom = cellTop + block;
-                        if (cellRight <= 0 || cellBottom <= 0 || cellLeft >= imageWidth || cellTop >= imageHeight)
-                            continue;
+                dc.DrawRectangle(
+                    sample.Brush,
+                    null,
+                    new Rect(rx, ry, rw + MosaicSeamOverlap, rh + MosaicSeamOverlap));
+            }
+            else
+            {
+                double rx = ((double)cell.Gx * block - offsetX) * scaleX;
+                double ry = ((double)cell.Gy * block - offsetY) * scaleY;
+                double rw = fallbackWidth;
+                double rh = fallbackHeight;
+                if (!(rw > 0) || !(rh > 0) || !IsFinite(rx) || !IsFinite(ry))
+                    continue;
 
-                        int sx0 = (int)Math.Max(0L, cellLeft);
-                        int sy0 = (int)Math.Max(0L, cellTop);
-                        int sx1 = (int)Math.Min(imageWidth, cellRight);
-                        int sy1 = (int)Math.Min(imageHeight, cellBottom);
-                        if (sx1 <= sx0 || sy1 <= sy0)
-                            continue;
+                dc.DrawRectangle(
+                    MosaicFallbackBrush,
+                    null,
+                    new Rect(rx, ry, rw + MosaicSeamOverlap, rh + MosaicSeamOverlap));
+            }
+        }
+    }
 
-                        long sumR = 0;
-                        long sumG = 0;
-                        long sumB = 0;
-                        long count = 0;
-                        for (int y = sy0; y < sy1; y++)
-                        {
-                            int index = y * stride + sx0 * 4;
-                            for (int x = sx0; x < sx1; x++, index += 4)
-                            {
-                                sumB += pixels[index];
-                                sumG += pixels[index + 1];
-                                sumR += pixels[index + 2];
-                                count++;
-                            }
-                        }
+    private readonly struct MosaicCell
+    {
+        public readonly int Gx;
+        public readonly int Gy;
 
-                        if (count == 0)
-                            continue;
+        public MosaicCell(int gx, int gy)
+        {
+            Gx = gx;
+            Gy = gy;
+        }
+    }
 
-                        var color = Color.FromRgb(
-                            (byte)(sumR / count),
-                            (byte)(sumG / count),
-                            (byte)(sumB / count));
-                        int colorKey = (color.R << 16) | (color.G << 8) | color.B;
-                        if (!pixelBrushCache.TryGetValue(colorKey, out SolidColorBrush? pixelBrush))
-                        {
-                            pixelBrush = CreateFrozenSolidBrush(color);
-                            pixelBrushCache[colorKey] = pixelBrush;
-                        }
+    private readonly struct MosaicCellSample
+    {
+        public static readonly MosaicCellSample Invalid = default;
 
-                        double rx = (sx0 - offsetX) * scaleX;
-                        double ry = (sy0 - offsetY) * scaleY;
-                        double rw = (sx1 - sx0) * scaleX;
-                        double rh = (sy1 - sy0) * scaleY;
-                        if (!(rw > 0) || !(rh > 0) || !IsFinite(rx) || !IsFinite(ry))
-                            continue;
+        public readonly bool Valid;
+        public readonly int Sx0;
+        public readonly int Sy0;
+        public readonly int Sx1;
+        public readonly int Sy1;
+        public readonly SolidColorBrush? Brush;
 
-                        dc.DrawRectangle(
-                            pixelBrush,
-                            null,
-                            new Rect(rx, ry, rw + MosaicSeamOverlap, rh + MosaicSeamOverlap));
-                    }
-                    else
-                    {
-                        double rx = ((double)gx * block - offsetX) * scaleX;
-                        double ry = ((double)gy * block - offsetY) * scaleY;
-                        double rw = fallbackWidth;
-                        double rh = fallbackHeight;
-                        if (!(rw > 0) || !(rh > 0) || !IsFinite(rx) || !IsFinite(ry))
-                            continue;
+        public MosaicCellSample(bool valid, int sx0, int sy0, int sx1, int sy1, SolidColorBrush? brush)
+        {
+            Valid = valid;
+            Sx0 = sx0;
+            Sy0 = sy0;
+            Sx1 = sx1;
+            Sy1 = sy1;
+            Brush = brush;
+        }
+    }
 
-                        dc.DrawRectangle(
-                            MosaicFallbackBrush,
-                            null,
-                            new Rect(rx, ry, rw + MosaicSeamOverlap, rh + MosaicSeamOverlap));
-                    }
-                }
+    private sealed class MosaicDesktopCache
+    {
+        public readonly object Gate = new();
+        public readonly Dictionary<(int Block, int Gx, int Gy), MosaicCellSample> Samples = new();
+        public readonly Dictionary<int, SolidColorBrush> Brushes = new();
+        public int Width;
+        public int Height;
+        public int Stride;
+        public bool HasGeometry;
+    }
+
+    private sealed class MosaicGeometrySnapshot
+    {
+        public readonly MosaicCell[] Cells;
+        public readonly int Count;
+
+        public MosaicGeometrySnapshot(MosaicCell[] cells, int count)
+        {
+            Cells = cells;
+            Count = count;
+        }
+    }
+
+    private sealed class MosaicGeometryBuilder
+    {
+        public readonly int Block;
+        public readonly double Radius;
+        public readonly double Step;
+        public readonly HashSet<long> Visited = new();
+        public MosaicCell[] Cells = Array.Empty<MosaicCell>();
+        public int CellCount;
+        public Point[] Prefix = Array.Empty<Point>();
+        public int ProcessedCount;
+        public bool HasPrevious;
+        public Point Previous;
+        public MosaicGeometrySnapshot? Snapshot;
+
+        public MosaicGeometryBuilder(int block, double radius, double step)
+        {
+            Block = block;
+            Radius = radius;
+            Step = step;
+        }
+    }
+
+    private sealed class MosaicGeometryCache
+    {
+        public readonly object Gate = new();
+        public MosaicGeometryBuilder? Builder;
+    }
+
+    private static readonly ConditionalWeakTable<byte[], MosaicDesktopCache> MosaicDesktopCaches = new();
+    private static readonly ConditionalWeakTable<MosaicAnnotation, MosaicGeometryCache> MosaicGeometryCaches = new();
+
+    private static MosaicCellSample GetMosaicCellSample(
+        byte[] pixels,
+        int width,
+        int height,
+        int stride,
+        int block,
+        int gx,
+        int gy)
+    {
+        MosaicDesktopCache cache = MosaicDesktopCaches.GetValue(pixels, static _ => new MosaicDesktopCache());
+        lock (cache.Gate)
+        {
+            // 同一像素数组若被以不同宽高/行距重新解释，旧采样坐标不再成立，整体作废。
+            if (!cache.HasGeometry || cache.Width != width || cache.Height != height || cache.Stride != stride)
+            {
+                cache.Width = width;
+                cache.Height = height;
+                cache.Stride = stride;
+                cache.HasGeometry = true;
+                cache.Samples.Clear();
+                cache.Brushes.Clear();
+            }
+
+            var key = (block, gx, gy);
+            if (cache.Samples.TryGetValue(key, out MosaicCellSample cached))
+                return cached;
+
+            MosaicCellSample sample = ComputeMosaicCellSample(pixels, width, height, stride, block, gx, gy, cache.Brushes);
+            cache.Samples[key] = sample;
+            return sample;
+        }
+    }
+
+    private static MosaicCellSample ComputeMosaicCellSample(
+        byte[] pixels,
+        int imageWidth,
+        int imageHeight,
+        int stride,
+        int block,
+        int gx,
+        int gy,
+        Dictionary<int, SolidColorBrush> pixelBrushCache)
+    {
+        long cellLeft = (long)gx * block;
+        long cellTop = (long)gy * block;
+        long cellRight = cellLeft + block;
+        long cellBottom = cellTop + block;
+        if (cellRight <= 0 || cellBottom <= 0 || cellLeft >= imageWidth || cellTop >= imageHeight)
+            return MosaicCellSample.Invalid;
+
+        int sx0 = (int)Math.Max(0L, cellLeft);
+        int sy0 = (int)Math.Max(0L, cellTop);
+        int sx1 = (int)Math.Min(imageWidth, cellRight);
+        int sy1 = (int)Math.Min(imageHeight, cellBottom);
+        if (sx1 <= sx0 || sy1 <= sy0)
+            return MosaicCellSample.Invalid;
+
+        long sumR = 0;
+        long sumG = 0;
+        long sumB = 0;
+        long count = 0;
+        for (int y = sy0; y < sy1; y++)
+        {
+            int index = y * stride + sx0 * 4;
+            for (int x = sx0; x < sx1; x++, index += 4)
+            {
+                sumB += pixels[index];
+                sumG += pixels[index + 1];
+                sumR += pixels[index + 2];
+                count++;
             }
         }
 
-        bool hasPrevious = false;
-        Point previous = default;
-        for (int i = 0; i < points.Count; i++)
+        if (count == 0)
+            return MosaicCellSample.Invalid;
+
+        var color = Color.FromRgb(
+            (byte)(sumR / count),
+            (byte)(sumG / count),
+            (byte)(sumB / count));
+        int colorKey = (color.R << 16) | (color.G << 8) | color.B;
+        if (!pixelBrushCache.TryGetValue(colorKey, out SolidColorBrush? pixelBrush))
+        {
+            pixelBrush = CreateFrozenSolidBrush(color);
+            pixelBrushCache[colorKey] = pixelBrush;
+        }
+
+        return new MosaicCellSample(true, sx0, sy0, sx1, sy1, pixelBrush);
+    }
+
+    private static MosaicGeometrySnapshot GetMosaicGeometry(
+        MosaicAnnotation mosaic,
+        List<Point> points,
+        int block,
+        double radius,
+        double step)
+    {
+        MosaicGeometryCache cache = MosaicGeometryCaches.GetValue(mosaic, static _ => new MosaicGeometryCache());
+        lock (cache.Gate)
+        {
+            MosaicGeometryBuilder? builder = cache.Builder;
+            bool reusable = builder is not null
+                && builder.Block == block
+                && BitEquals(builder.Radius, radius)
+                && BitEquals(builder.Step, step)
+                && builder.ProcessedCount <= points.Count
+                && PrefixMatches(builder.Prefix, builder.ProcessedCount, points);
+
+            if (!reusable)
+            {
+                builder = new MosaicGeometryBuilder(block, radius, step);
+                cache.Builder = builder;
+            }
+            else if (builder!.ProcessedCount == points.Count)
+            {
+                return builder.Snapshot!;
+            }
+
+            AppendMosaicPoints(builder!, points);
+            var snapshot = new MosaicGeometrySnapshot(builder!.Cells, builder.CellCount);
+            builder.Snapshot = snapshot;
+            return snapshot;
+        }
+    }
+
+    private static bool BitEquals(double a, double b) =>
+        BitConverter.DoubleToInt64Bits(a) == BitConverter.DoubleToInt64Bits(b);
+
+    private static bool PrefixMatches(Point[] prefix, int count, List<Point> points)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            Point cached = prefix[i];
+            Point current = points[i];
+            if (!BitEquals(cached.X, current.X) || !BitEquals(cached.Y, current.Y))
+                return false;
+        }
+        return true;
+    }
+
+    private static void AppendMosaicPoints(MosaicGeometryBuilder builder, List<Point> points)
+    {
+        int total = points.Count;
+        if (builder.Prefix.Length < total)
+        {
+            int capacity = Math.Max(16, builder.Prefix.Length);
+            while (capacity < total)
+                capacity = capacity <= int.MaxValue / 2 ? capacity * 2 : total;
+            Array.Resize(ref builder.Prefix, capacity);
+        }
+
+        for (int i = builder.ProcessedCount; i < total; i++)
         {
             Point raw = points[i];
+            builder.Prefix[i] = raw;
             if (!IsFinite(raw.X) || !IsFinite(raw.Y))
             {
-                hasPrevious = false;
+                builder.HasPrevious = false;
+                builder.ProcessedCount = i + 1;
                 continue;
             }
 
-            if (!hasPrevious)
+            if (!builder.HasPrevious)
             {
-                Stamp(raw.X, raw.Y);
-                previous = raw;
-                hasPrevious = true;
+                StampMosaicCell(builder, raw.X, raw.Y);
+                builder.Previous = raw;
+                builder.HasPrevious = true;
+                builder.ProcessedCount = i + 1;
                 continue;
             }
 
-            double dx = raw.X - previous.X;
-            double dy = raw.Y - previous.Y;
+            double dx = raw.X - builder.Previous.X;
+            double dy = raw.Y - builder.Previous.Y;
             double distance = Math.Sqrt(dx * dx + dy * dy);
             if (double.IsFinite(distance) && distance > 0)
             {
-                double segmentCount = Math.Ceiling(distance / step);
+                double segmentCount = Math.Ceiling(distance / builder.Step);
                 int steps = (int)Math.Min(2_000_000.0, Math.Max(1.0, segmentCount));
                 for (int s = 1; s <= steps; s++)
                 {
                     double t = (double)s / steps;
-                    Stamp(previous.X + dx * t, previous.Y + dy * t);
+                    StampMosaicCell(builder, builder.Previous.X + dx * t, builder.Previous.Y + dy * t);
                 }
             }
 
-            previous = raw;
+            builder.Previous = raw;
+            builder.ProcessedCount = i + 1;
+        }
+    }
+
+    private static void StampMosaicCell(MosaicGeometryBuilder builder, double px, double py)
+    {
+        double radius = builder.Radius;
+        double radiusSquared = radius * radius;
+        int block = builder.Block;
+        double minX = px - radius;
+        double maxX = px + radius;
+        double minY = py - radius;
+        double maxY = py + radius;
+
+        double gx0d = Math.Floor(minX / block);
+        double gx1d = Math.Floor(maxX / block);
+        double gy0d = Math.Floor(minY / block);
+        double gy1d = Math.Floor(maxY / block);
+        if (!double.IsFinite(gx0d) || !double.IsFinite(gx1d) || !double.IsFinite(gy0d) || !double.IsFinite(gy1d) ||
+            gx0d < int.MinValue || gx1d > int.MaxValue || gy0d < int.MinValue || gy1d > int.MaxValue)
+            return;
+
+        int gx0 = (int)gx0d;
+        int gx1 = (int)gx1d;
+        int gy0 = (int)gy0d;
+        int gy1 = (int)gy1d;
+
+        for (int gy = gy0; gy <= gy1; gy++)
+        {
+            double top = (double)gy * block;
+            double bottom = top + block;
+            double nearestY = Math.Clamp(py, top, bottom);
+            double deltaY = py - nearestY;
+            for (int gx = gx0; gx <= gx1; gx++)
+            {
+                double left = (double)gx * block;
+                double right = left + block;
+                double nearestX = Math.Clamp(px, left, right);
+                double deltaX = px - nearestX;
+                if (deltaX * deltaX + deltaY * deltaY > radiusSquared)
+                    continue;
+
+                long key = ((long)gx << 32) | (uint)gy;
+                if (!builder.Visited.Add(key))
+                    continue;
+
+                if (builder.CellCount == builder.Cells.Length)
+                {
+                    int capacity = builder.Cells.Length == 0 ? 64 : builder.Cells.Length * 2;
+                    if (capacity < 0)
+                        capacity = builder.CellCount + 1;
+                    Array.Resize(ref builder.Cells, capacity);
+                }
+                builder.Cells[builder.CellCount++] = new MosaicCell(gx, gy);
+            }
         }
     }
 

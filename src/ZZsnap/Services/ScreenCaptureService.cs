@@ -1,5 +1,8 @@
 using System.ComponentModel;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using ZZsnap.Models;
@@ -85,10 +88,29 @@ public sealed class ScreenCaptureService : IScreenCaptureService
             throw new ArgumentException("桌面像素缓冲区长度不足以覆盖请求的裁剪区域。", nameof(desktop));
 
         byte[] cropPixels = new byte[(int)cropBytesLong];
-        for (int row = 0; row < clamped.Height; row++)
+        // 直接用指针批量拷贝：整块连续时一次 MemoryCopy，否则逐行拷贝目标宽度字节（跳过源行尾填充）。
+        unsafe
         {
-            long sourceOffset = (long)(clamped.Y + row) * sourceStride + (long)clamped.X * 4;
-            Buffer.BlockCopy(sourcePixels, (int)sourceOffset, cropPixels, row * cropStride, rowBytes);
+            fixed (byte* sourceBase = sourcePixels)
+            fixed (byte* destinationBase = cropPixels)
+            {
+                byte* firstSourceRow = sourceBase + (long)clamped.Y * sourceStride + (long)clamped.X * 4;
+                if (sourceStride == cropStride && clamped.X == 0)
+                {
+                    Buffer.MemoryCopy(firstSourceRow, destinationBase, cropBytesLong, cropBytesLong);
+                }
+                else
+                {
+                    byte* sourceRow = firstSourceRow;
+                    byte* destinationRow = destinationBase;
+                    for (int row = 0; row < clamped.Height; row++)
+                    {
+                        Buffer.MemoryCopy(sourceRow, destinationRow, rowBytes, rowBytes);
+                        sourceRow += sourceStride;
+                        destinationRow += cropStride;
+                    }
+                }
+            }
         }
 
         BitmapSource result = BitmapSource.Create(
@@ -169,7 +191,19 @@ public sealed class ScreenCaptureService : IScreenCaptureService
 
             // 确保 GDI 批处理已提交后再读取 DIB 内存；BitmapSource 不直接引用该非托管内存。
             _ = GdiFlush();
-            Marshal.Copy(dibBits, buffer, 0, buffer.Length);
+
+            int requiredBytes = checked(stride * height);
+            if (buffer.Length < requiredBytes)
+                throw new ArgumentException("目标像素缓冲区长度不足。", nameof(buffer));
+
+            // DIB 内存就是最终 top-down 32bpp BGRA 布局：直接整块拷入托管数组，省去 GetDIBits 的二次转换拷贝。
+            unsafe
+            {
+                fixed (byte* destination = buffer)
+                {
+                    Buffer.MemoryCopy(dibBits.ToPointer(), destination, requiredBytes, requiredBytes);
+                }
+            }
             MakeOpaqueAlpha(buffer);
         }
         finally
@@ -198,87 +232,60 @@ public sealed class ScreenCaptureService : IScreenCaptureService
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GdiFlush();
 
-    /// <summary>把虚拟桌面捕获到调用方提供的 top-down 32bpp BGRA 缓冲区；所有 GDI 句柄在 finally 中释放。</summary>
+    /// <summary>把虚拟桌面捕获到调用方提供的 top-down 32bpp BGRA 缓冲区；复用 DIB Section 零转换直拷路径。</summary>
     private static void CaptureDesktopPixels(int virtualX, int virtualY, int width, int height, int stride, byte[] buffer)
     {
-        IntPtr screenDc = IntPtr.Zero;
-        IntPtr memoryDc = IntPtr.Zero;
-        IntPtr hBitmap = IntPtr.Zero;
-        IntPtr previousBitmap = IntPtr.Zero;
-        try
-        {
-            screenDc = NativeMethods.GetDC(IntPtr.Zero);
-            if (screenDc == IntPtr.Zero)
-                throw new Win32Exception(Marshal.GetLastWin32Error(), "无法获取屏幕设备上下文（GetDC 失败）。");
+        if (width <= 0 || height <= 0)
+            throw new ArgumentOutOfRangeException(nameof(width), "抓取区域的宽高必须大于 0。");
+        if (stride != checked(width * 4))
+            throw new ArgumentException("桌面捕获缓冲区必须为紧凑的 32bpp top-down 布局。", nameof(stride));
 
-            memoryDc = NativeMethods.CreateCompatibleDC(screenDc);
-            if (memoryDc == IntPtr.Zero)
-                throw new Win32Exception(Marshal.GetLastWin32Error(), "无法创建内存设备上下文（CreateCompatibleDC 失败）。");
-
-            // 必须以 screenDc 创建兼容位图，保证与显示设备同格式。
-            hBitmap = NativeMethods.CreateCompatibleBitmap(screenDc, width, height);
-            if (hBitmap == IntPtr.Zero)
-                throw new Win32Exception(Marshal.GetLastWin32Error(), "无法创建兼容位图（CreateCompatibleBitmap 失败）。");
-
-            IntPtr selectResult = NativeMethods.SelectObject(memoryDc, hBitmap);
-            if (selectResult == IntPtr.Zero || selectResult == new IntPtr(-1))
-                throw new Win32Exception(Marshal.GetLastWin32Error(), "无法将位图选入内存设备上下文（SelectObject 失败）。");
-            previousBitmap = selectResult;
-
-            // 源坐标可为负（多屏时虚拟桌面原点在主屏左侧/上方）；CAPTUREBLT 确保分层/半透明窗口一并入画。
-            bool blitted = NativeMethods.BitBlt(
-                memoryDc, 0, 0, width, height, screenDc, virtualX, virtualY, NativeMethods.SRCCOPY | NativeMethods.CAPTUREBLT);
-            if (!blitted)
-                throw new Win32Exception(Marshal.GetLastWin32Error(), "抓取屏幕像素失败（BitBlt 失败）。");
-
-            // GetDIBits 要求位图未被选入任何 DC：先恢复内存 DC 的原位图，再读取像素。
-            IntPtr restoreResult = NativeMethods.SelectObject(memoryDc, previousBitmap);
-            if (restoreResult == IntPtr.Zero || restoreResult == new IntPtr(-1))
-                throw new Win32Exception(Marshal.GetLastWin32Error(), "恢复内存设备上下文原位图失败（SelectObject 失败）。");
-            previousBitmap = IntPtr.Zero;
-
-            var bitmapInfo = new NativeMethods.BITMAPINFO();
-            bitmapInfo.bmiHeader.biSize = (uint)Marshal.SizeOf<NativeMethods.BITMAPINFOHEADER>();
-            bitmapInfo.bmiHeader.biWidth = width;
-            bitmapInfo.bmiHeader.biHeight = -height; // 负高度 = top-down：缓冲区第 0 行即屏幕顶行
-            bitmapInfo.bmiHeader.biPlanes = 1;
-            bitmapInfo.bmiHeader.biBitCount = 32;
-            bitmapInfo.bmiHeader.biCompression = NativeMethods.BI_RGB;
-            bitmapInfo.bmiHeader.biSizeImage = (uint)((long)stride * height);
-            bitmapInfo.bmiHeader.biClrUsed = 0;
-            bitmapInfo.bmiHeader.biClrImportant = 0;
-
-            int scanLines = NativeMethods.GetDIBits(
-                memoryDc, hBitmap, 0, (uint)height, buffer, ref bitmapInfo, NativeMethods.DIB_RGB_COLORS);
-            if (scanLines != height)
-            {
-                int errorCode = Marshal.GetLastWin32Error();
-                throw scanLines == 0
-                    ? new Win32Exception(errorCode, "读取位图像素失败（GetDIBits 失败）。")
-                    : new InvalidOperationException($"GetDIBits 仅复制了 {scanLines}/{height} 行像素。");
-            }
-
-            // GDI 屏幕位拷贝不写入有效 Alpha（通常为 0）；Bgra32 图像若 Alpha=0 会被 WPF 当作全透明，
-            // 统一置为 0xFF，得到语义正确的完全不透明截图（RGB 通道保持原样）。
-            MakeOpaqueAlpha(buffer);
-        }
-        finally
-        {
-            if (previousBitmap != IntPtr.Zero && memoryDc != IntPtr.Zero)
-                NativeMethods.SelectObject(memoryDc, previousBitmap);
-            if (hBitmap != IntPtr.Zero)
-                NativeMethods.DeleteObject(hBitmap);
-            if (memoryDc != IntPtr.Zero)
-                NativeMethods.DeleteDC(memoryDc);
-            if (screenDc != IntPtr.Zero)
-                NativeMethods.ReleaseDC(IntPtr.Zero, screenDc);
-        }
+        CaptureRegionPixelsCore(virtualX, virtualY, width, height, stride, buffer);
     }
 
     private static void MakeOpaqueAlpha(byte[] bgraPixels)
     {
-        for (int i = 3; i < bgraPixels.Length; i += 4)
-            bgraPixels[i] = 0xFF;
+        ArgumentNullException.ThrowIfNull(bgraPixels);
+
+        int length = bgraPixels.Length;
+        int i = 0;
+        ref byte start = ref MemoryMarshal.GetArrayDataReference(bgraPixels);
+
+        if (Avx2.IsSupported)
+        {
+            // 每 4 字节仅把 A 通道（偏移 3）或 0xFF，其余字节保持不变。
+            Vector256<byte> alphaMask256 = Vector256.Create(
+                (byte)0, (byte)0, (byte)0, (byte)0xFF, (byte)0, (byte)0, (byte)0, (byte)0xFF,
+                (byte)0, (byte)0, (byte)0, (byte)0xFF, (byte)0, (byte)0, (byte)0, (byte)0xFF,
+                (byte)0, (byte)0, (byte)0, (byte)0xFF, (byte)0, (byte)0, (byte)0, (byte)0xFF,
+                (byte)0, (byte)0, (byte)0, (byte)0xFF, (byte)0, (byte)0, (byte)0, (byte)0xFF);
+            for (; i <= length - 32; i += 32)
+            {
+                ref byte current = ref Unsafe.Add(ref start, i);
+                Vector256<byte> value = Vector256.LoadUnsafe(ref current);
+                Vector256.StoreUnsafe(Vector256.BitwiseOr(value, alphaMask256), ref current);
+            }
+        }
+
+        if (Sse2.IsSupported)
+        {
+            Vector128<byte> alphaMask128 = Vector128.Create(
+                (byte)0, (byte)0, (byte)0, (byte)0xFF, (byte)0, (byte)0, (byte)0, (byte)0xFF,
+                (byte)0, (byte)0, (byte)0, (byte)0xFF, (byte)0, (byte)0, (byte)0, (byte)0xFF);
+            for (; i <= length - 16; i += 16)
+            {
+                ref byte current = ref Unsafe.Add(ref start, i);
+                Vector128<byte> value = Vector128.LoadUnsafe(ref current);
+                Vector128.StoreUnsafe(Vector128.BitwiseOr(value, alphaMask128), ref current);
+            }
+        }
+
+        // 标量尾部：按全局字节位置 4k+3 写入 Alpha（与原始循环完全一致）。
+        for (int tail = i; tail < length; tail++)
+        {
+            if ((tail & 3) == 3)
+                bgraPixels[tail] = 0xFF;
+        }
     }
 
     private static IReadOnlyList<MonitorInfo> EnumerateMonitors(int virtualX, int virtualY, int virtualWidth, int virtualHeight)

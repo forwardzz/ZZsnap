@@ -575,7 +575,8 @@ public sealed class Direct2DPinRenderer : IDisposable
             _liveComRefs++;
 
             IntPtr hoverBrush = IntPtr.Zero;
-            var hoverColor = new D2D1ColorF { r = 0x12 / 255f, g = 0xB7 / 255f, b = 0xF5 / 255f, a = 0f };
+            // 精密钴蓝悬停描边（方案 A）；每帧按当前主题重新 SetColor，这里只是初始值。
+            var hoverColor = new D2D1ColorF { r = 0x2F / 255f, g = 0x6F / 255f, b = 0xED / 255f, a = 0f };
             hr = createBrush(_target, &hoverColor, IntPtr.Zero, &hoverBrush);
             if (hr < 0 || hoverBrush == IntPtr.Zero)
             {
@@ -796,8 +797,9 @@ public sealed class Direct2DPinRenderer : IDisposable
 
         beginDraw(target);
 
-        // 1) 深色底：仅作为窗口边缘/未覆盖区域的兜底；主图立即铺满。
-        var background = new D2D1ColorF { r = 0x10 / 255f, g = 0x12 / 255f, b = 0x16 / 255f, a = 1f };
+        // 1) 主题底色（WindowBackdrop）：仅作为窗口边缘/未覆盖区域的兜底；主图立即铺满。
+        ThemeTokens theme = ThemePalette.Get(hoverBar.IsDarkTheme);
+        var background = new D2D1ColorF { r = theme.WindowBackdrop.R / 255f, g = theme.WindowBackdrop.G / 255f, b = theme.WindowBackdrop.B / 255f, a = 1f };
         clear(target, &background);
 
         // 2) 主图：按缩放选择 Mip + 插值模式，整图铺满窗口物理像素矩形。
@@ -811,11 +813,14 @@ public sealed class Direct2DPinRenderer : IDisposable
             drawBitmap(target, mip, &dest, 1.0f, interpolation, &src);
         }
 
-        // 3) 1px 半透明纯白 RimBorder（四边用像素对齐的实心条填充，避免描边居中造成 2px 发虚）。
+        // 3) 1px 主题轮廓 RimBorder（四边用像素对齐的实心条填充，避免描边居中造成 2px 发虚）。
+        //    深色：半透明白色微光；浅色：BorderStrong 中性冷灰轮廓。
         float rimAlpha = ClampAlpha(overlay.RimAlpha);
         if (rimAlpha > 0.001f && _rimBrush != IntPtr.Zero)
         {
-            var rimColor = new D2D1ColorF { r = 1f, g = 1f, b = 1f, a = (0x3D / 255f) * rimAlpha };
+            var rimColor = theme.IsDark
+                ? new D2D1ColorF { r = 1f, g = 1f, b = 1f, a = (0x3D / 255f) * rimAlpha }
+                : new D2D1ColorF { r = theme.BorderStrong.R / 255f, g = theme.BorderStrong.G / 255f, b = theme.BorderStrong.B / 255f, a = (0xC0 / 255f) * rimAlpha };
             var setColor = (delegate* unmanaged[Stdcall]<IntPtr, D2D1ColorF*, void>)Vtbl(_rimBrush)[SlotSolidBrushSetColor];
             setColor(_rimBrush, &rimColor);
             var top = new D2D1RectF { left = 0f, top = 0f, right = width, bottom = 1f };
@@ -828,12 +833,12 @@ public sealed class Direct2DPinRenderer : IDisposable
             fillRect(target, &right, _rimBrush);
         }
 
-        // 4) 1.5px 悬停亮蓝 HoverBorder（#12B7F5），Alpha 随悬停状态平滑淡入淡出。
+        // 4) 1.5px 悬停精密钴蓝 HoverBorder（Accent #2F6FED / #2563EB），Alpha 随悬停状态平滑淡入淡出。
         float hoverAlpha = ClampAlpha(overlay.HoverAlpha);
         if (hoverAlpha > 0.003f && _hoverBrush != IntPtr.Zero)
         {
             const float t = 1.5f;
-            var hoverColor = new D2D1ColorF { r = 0x12 / 255f, g = 0xB7 / 255f, b = 0xF5 / 255f, a = hoverAlpha };
+            var hoverColor = new D2D1ColorF { r = theme.Accent.R / 255f, g = theme.Accent.G / 255f, b = theme.Accent.B / 255f, a = hoverAlpha };
             var setHoverColor = (delegate* unmanaged[Stdcall]<IntPtr, D2D1ColorF*, void>)Vtbl(_hoverBrush)[SlotSolidBrushSetColor];
             setHoverColor(_hoverBrush, &hoverColor);
             var top = new D2D1RectF { left = 0f, top = 0f, right = width, bottom = t };
@@ -856,11 +861,12 @@ public sealed class Direct2DPinRenderer : IDisposable
         float secondRowY = MathF.Round(38f * s);
         float bottomMargin = MathF.Round(10f * s);
         IntPtr drawBitmapPtr = (IntPtr)drawBitmap;
-        if (EnsureBadge(_zoomBadge, overlay.ZoomBadgeText, false))
+        bool dark = hoverBar.IsDarkTheme;
+        if (EnsureBadge(_zoomBadge, overlay.ZoomBadgeText, false, dark))
             DrawBadgeD2D(drawBitmapPtr, _zoomBadge, width - rightMargin - _zoomBadge.Width, firstRowY, ClampAlpha(overlay.ZoomBadgeAlpha));
-        if (EnsureBadge(_opacityBadge, overlay.OpacityBadgeText, false))
+        if (EnsureBadge(_opacityBadge, overlay.OpacityBadgeText, false, dark))
             DrawBadgeD2D(drawBitmapPtr, _opacityBadge, width - rightMargin - _opacityBadge.Width, secondRowY, ClampAlpha(overlay.OpacityBadgeAlpha));
-        if (EnsureBadge(_statusBadge, overlay.StatusBadgeText, overlay.StatusIsError))
+        if (EnsureBadge(_statusBadge, overlay.StatusBadgeText, overlay.StatusIsError, dark))
             DrawBadgeD2D(drawBitmapPtr, _statusBadge, MathF.Round((width - _statusBadge.Width) / 2f), height - bottomMargin - _statusBadge.Height, ClampAlpha(overlay.StatusBadgeAlpha));
 
         int endHr = endDraw(target, null, null);
@@ -893,14 +899,14 @@ public sealed class Direct2DPinRenderer : IDisposable
 
     private static (byte R, byte G, byte B, byte A) HoverBaseColor(bool isDark)
     {
-        if (isDark) return (0x1B, 0x1F, 0x26, 0xEE);
-        return (0xFF, 0xFF, 0xFF, 0xF5);
+        ThemeTokens t = ThemePalette.Get(isDark);
+        return (t.OverlaySurface.R, t.OverlaySurface.G, t.OverlaySurface.B, t.OverlaySurface.A);
     }
 
     private static (byte R, byte G, byte B, byte A) HoverBorderColor(bool isDark)
     {
-        if (isDark) return (0xFF, 0xFF, 0xFF, 0x3D);
-        return (0x1F, 0x23, 0x29, 0x2E);
+        ThemeTokens t = ThemePalette.Get(isDark);
+        return (t.OverlayBorder.R, t.OverlayBorder.G, t.OverlayBorder.B, t.OverlayBorder.A);
     }
 
     private static (byte R, byte G, byte B, byte A) HoverShadowColor(bool isDark)
@@ -911,26 +917,28 @@ public sealed class Direct2DPinRenderer : IDisposable
 
     private static (byte R, byte G, byte B, byte A) HoverIconColor(bool isDark)
     {
-        if (isDark) return (0xF2, 0xF4, 0xF8, 0xEA);
-        return (0x1F, 0x23, 0x29, 0xEB);
+        ThemeTokens t = ThemePalette.Get(isDark);
+        return (t.TextPrimary.R, t.TextPrimary.G, t.TextPrimary.B, isDark ? (byte)0xEA : (byte)0xEB);
     }
 
     private static (byte R, byte G, byte B, byte A) HoverIconActiveColor(bool isDark)
     {
-        if (isDark) return (0xFF, 0xFF, 0xFF, 0xFF);
-        return (0x00, 0x00, 0x00, 0xFF);
+        ThemeTokens t = ThemePalette.Get(isDark);
+        return (t.TextPrimary.R, t.TextPrimary.G, t.TextPrimary.B, 0xFF);
     }
 
     private static (byte R, byte G, byte B, byte A) HoverPillColor(bool isDark, bool pressed)
     {
-        if (isDark) return pressed ? ((byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0x4A) : ((byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0x2E);
-        return pressed ? ((byte)0x1F, (byte)0x23, (byte)0x29, (byte)0x26) : ((byte)0x1F, (byte)0x23, (byte)0x29, (byte)0x14);
+        ThemeTokens t = ThemePalette.Get(isDark);
+        System.Windows.Media.Color c = pressed ? t.SurfacePressed : t.SurfaceHover;
+        return (c.R, c.G, c.B, c.A);
     }
 
     private static (byte R, byte G, byte B, byte A) HoverCloseColor(bool pressed)
     {
-        if (pressed) return (0xC5, 0x0F, 0x1F, 0xFF);
-        return (0xE8, 0x11, 0x23, 0xFF);
+        ThemeTokens t = ThemePalette.Get(true);
+        if (pressed) return (0xB8, 0x38, 0x38, 0xFF);
+        return (t.Danger.R, t.Danger.G, t.Danger.B, 0xFF);
     }
 
     private static float HoverColorAlpha((byte R, byte G, byte B, byte A) color, float alpha)
@@ -1213,10 +1221,10 @@ public sealed class Direct2DPinRenderer : IDisposable
 
     // ───────────────────────── 胶囊位图（GDI+ 绘制 → PArgb 原始字节） ─────────────────────────
 
-    private bool EnsureBadge(BadgeSlot slot, string text, bool isError)
+    private bool EnsureBadge(BadgeSlot slot, string text, bool isError, bool isDark)
     {
         if (string.IsNullOrEmpty(text)) return false;
-        string key = (isError ? "E:" : "N:") + text;
+        string key = (isError ? "E:" : "N:") + (isDark ? "D:" : "L:") + text;
         if (slot.Key != key || slot.Managed is null || slot.Raw is null)
         {
             ReleaseTracked(ref slot.GpuBitmap);
@@ -1225,7 +1233,7 @@ public sealed class Direct2DPinRenderer : IDisposable
             slot.Raw = null;
             try
             {
-                (GdiBitmap bmp, byte[] raw, int w, int h) = BuildBadgeArtifacts(text, isError);
+                (GdiBitmap bmp, byte[] raw, int w, int h) = BuildBadgeArtifacts(text, isError, isDark);
                 slot.Key = key;
                 slot.Managed = bmp;
                 slot.Raw = raw;
@@ -1255,8 +1263,9 @@ public sealed class Direct2DPinRenderer : IDisposable
         return true;
     }
 
-    private (GdiBitmap Bitmap, byte[] Raw, int Width, int Height) BuildBadgeArtifacts(string text, bool isError)
+    private (GdiBitmap Bitmap, byte[] Raw, int Width, int Height) BuildBadgeArtifacts(string text, bool isError, bool isDark)
     {
+        ThemeTokens theme = ThemePalette.Get(isDark);
         float s = (float)_uiScale;
         float padX = MathF.Round(10f * s);
         float padY = MathF.Round(3f * s);
@@ -1305,13 +1314,17 @@ public sealed class Direct2DPinRenderer : IDisposable
                 float radius = MathF.Min(width, height) / 2f;
                 using (GraphicsPath path = CreateRoundedRectPath(new GdiRectangleF(0f, 0f, width, height), radius))
                 {
-                    using (var bgBrush = new GdiBrush(GdiColor.FromArgb(0xE6, 0x1B, 0x1F, 0x26)))
+                    using (var bgBrush = new GdiBrush(GdiColor.FromArgb(0xE6, theme.SurfaceElevated.R, theme.SurfaceElevated.G, theme.SurfaceElevated.B)))
                         g.FillPath(bgBrush, path);
-                    using var borderPen = new GdiPen(GdiColor.FromArgb(0x4D, 0xFF, 0xFF, 0xFF), 1f);
+                    System.Windows.Media.Color borderColor = isDark ? theme.OverlayBorder : theme.BorderStrong;
+                    using var borderPen = new GdiPen(GdiColor.FromArgb(borderColor.A, borderColor.R, borderColor.G, borderColor.B), 1f);
                     borderPen.Alignment = PenAlignment.Inset;
                     g.DrawPath(borderPen, path);
                 }
-                using var textBrush = new GdiBrush(isError ? GdiColor.FromArgb(255, 0xFF, 0xB4, 0xB4) : GdiColor.White);
+                GdiColor badgeText = isError
+                    ? (isDark ? GdiColor.FromArgb(255, 0xFF, 0x9E, 0x9E) : GdiColor.FromArgb(255, theme.Danger.R, theme.Danger.G, theme.Danger.B))
+                    : GdiColor.FromArgb(255, theme.TextPrimary.R, theme.TextPrimary.G, theme.TextPrimary.B);
+                using var textBrush = new GdiBrush(badgeText);
                 float tx = (width - textSize.Width) / 2f;
                 float ty = (height - textSize.Height) / 2f;
                 g.DrawString(text, font, textBrush, tx, ty, StringFormat.GenericTypographic);
@@ -1375,14 +1388,17 @@ public sealed class Direct2DPinRenderer : IDisposable
                 g.PixelOffsetMode = PixelOffsetMode.Half;
                 g.InterpolationMode = nearest ? InterpolationMode.NearestNeighbor : InterpolationMode.HighQualityBilinear;
                 g.SmoothingMode = SmoothingMode.None;
-                g.Clear(GdiColor.FromArgb(0xFF, 0x10, 0x12, 0x16));
+                ThemeTokens gdiTheme = ThemePalette.Get(hoverBar.IsDarkTheme);
+                g.Clear(GdiColor.FromArgb(0xFF, gdiTheme.WindowBackdrop.R, gdiTheme.WindowBackdrop.G, gdiTheme.WindowBackdrop.B));
                 g.DrawImage(_mips[mipIndex], new GdiRectangle(0, 0, width, height), 0, 0, _mipW[mipIndex], _mipH[mipIndex], GraphicsUnit.Pixel);
 
                 g.CompositingMode = CompositingMode.SourceOver;
                 float rimAlpha = ClampAlpha(overlay.RimAlpha);
                 if (rimAlpha > 0.001f)
                 {
-                    using var rimBrush = new GdiBrush(GdiColor.FromArgb((int)Math.Round(0x3D * rimAlpha), 255, 255, 255));
+                    using var rimBrush = gdiTheme.IsDark
+                        ? new GdiBrush(GdiColor.FromArgb((int)Math.Round(0x3D * rimAlpha), 255, 255, 255))
+                        : new GdiBrush(GdiColor.FromArgb((int)Math.Round(0xC0 * rimAlpha), gdiTheme.BorderStrong.R, gdiTheme.BorderStrong.G, gdiTheme.BorderStrong.B));
                     g.FillRectangle(rimBrush, 0f, 0f, width, 1f);
                     g.FillRectangle(rimBrush, 0f, height - 1f, width, 1f);
                     g.FillRectangle(rimBrush, 0f, 0f, 1f, height);
@@ -1392,7 +1408,7 @@ public sealed class Direct2DPinRenderer : IDisposable
                 if (hoverAlpha > 0.003f)
                 {
                     const float t = 1.5f;
-                    using var hoverBrush = new GdiBrush(GdiColor.FromArgb((int)Math.Round(255f * hoverAlpha), 0x12, 0xB7, 0xF5));
+                    using var hoverBrush = new GdiBrush(GdiColor.FromArgb((int)Math.Round(255f * hoverAlpha), gdiTheme.Accent.R, gdiTheme.Accent.G, gdiTheme.Accent.B));
                     g.FillRectangle(hoverBrush, 0f, 0f, width, t);
                     g.FillRectangle(hoverBrush, 0f, height - t, width, t);
                     g.FillRectangle(hoverBrush, 0f, 0f, t, height);
@@ -1403,9 +1419,9 @@ public sealed class Direct2DPinRenderer : IDisposable
 
                 g.InterpolationMode = InterpolationMode.NearestNeighbor;
                 g.PixelOffsetMode = PixelOffsetMode.Half;
-                DrawBadgeGdi(g, _zoomBadge, overlay.ZoomBadgeText, false, ClampAlpha(overlay.ZoomBadgeAlpha), width - rightMargin - _zoomBadge.Width, firstRowY);
-                DrawBadgeGdi(g, _opacityBadge, overlay.OpacityBadgeText, false, ClampAlpha(overlay.OpacityBadgeAlpha), width - rightMargin - _opacityBadge.Width, secondRowY);
-                DrawBadgeGdi(g, _statusBadge, overlay.StatusBadgeText, overlay.StatusIsError, ClampAlpha(overlay.StatusBadgeAlpha), MathF.Round((width - _statusBadge.Width) / 2f), height - bottomMargin - _statusBadge.Height);
+                DrawBadgeGdi(g, _zoomBadge, overlay.ZoomBadgeText, false, ClampAlpha(overlay.ZoomBadgeAlpha), width - rightMargin - _zoomBadge.Width, firstRowY, hoverBar.IsDarkTheme);
+                DrawBadgeGdi(g, _opacityBadge, overlay.OpacityBadgeText, false, ClampAlpha(overlay.OpacityBadgeAlpha), width - rightMargin - _opacityBadge.Width, secondRowY, hoverBar.IsDarkTheme);
+                DrawBadgeGdi(g, _statusBadge, overlay.StatusBadgeText, overlay.StatusIsError, ClampAlpha(overlay.StatusBadgeAlpha), MathF.Round((width - _statusBadge.Width) / 2f), height - bottomMargin - _statusBadge.Height, hoverBar.IsDarkTheme);
             }
 
             IntPtr dc = paintDc != IntPtr.Zero ? paintDc : GetDC(_hwnd);
@@ -1431,10 +1447,10 @@ public sealed class Direct2DPinRenderer : IDisposable
         }
     }
 
-    private void DrawBadgeGdi(GdiGraphics g, BadgeSlot slot, string text, bool isError, float alpha, float x, float y)
+    private void DrawBadgeGdi(GdiGraphics g, BadgeSlot slot, string text, bool isError, float alpha, float x, float y, bool isDark)
     {
         if (alpha <= (float)BadgeAlphaEpsilon) return;
-        if (!EnsureBadge(slot, text, isError) || slot.Managed is null) return;
+        if (!EnsureBadge(slot, text, isError, isDark) || slot.Managed is null) return;
         using var attrs = new ImageAttributes();
         var matrix = new ColorMatrix { Matrix33 = Math.Clamp(alpha, 0f, 1f) };
         attrs.SetColorMatrix(matrix);

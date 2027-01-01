@@ -9,21 +9,8 @@
         Focusable="False"
         UseLayoutRounding="True" SnapsToDevicePixels="True"
         TextOptions.TextFormattingMode="Display"
-        FontFamily="Microsoft YaHei UI">
+        FontFamily="{DynamicResource UiFontFamily}">
     <Window.Resources>
-        <!-- 主题画刷：ApplyTheme 运行时同步 Color，风格与 P0 贴图悬停胶囊一致（无玻璃拟态） -->
-        <SolidColorBrush x:Key="BarBackgroundBrush" Color="#EE1B1F26" />
-        <SolidColorBrush x:Key="BarBorderBrush" Color="#3DFFFFFF" />
-        <SolidColorBrush x:Key="IconBrush" Color="#F2F4F8" />
-        <SolidColorBrush x:Key="DividerBrush" Color="#33FFFFFF" />
-        <SolidColorBrush x:Key="HoverPillBrush" Color="#24FFFFFF" />
-        <SolidColorBrush x:Key="PressedPillBrush" Color="#3AFFFFFF" />
-        <SolidColorBrush x:Key="AccentBrush" Color="#12B7F5" />
-        <SolidColorBrush x:Key="AccentHoverBrush" Color="#2BC1F8" />
-        <SolidColorBrush x:Key="AccentPressedBrush" Color="#0B8FC5" />
-        <SolidColorBrush x:Key="AccentTintBrush" Color="#2E12B7F5" />
-        <SolidColorBrush x:Key="ColorDotStrokeBrush" Color="#4DFFFFFF" />
-
         <!-- 工具 / 撤销 / 重做 图标按钮：29×29（撤销重做局部覆盖为 27×27），圆角 8，激活为品牌蓝实底 -->
         <Style x:Key="QuickIconButtonStyle" TargetType="{x:Type Button}">
             <Setter Property="Width" Value="29" />
@@ -39,7 +26,8 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="{x:Type Button}">
-                        <Border x:Name="Bg" Background="{TemplateBinding Background}" CornerRadius="8" SnapsToDevicePixels="True">
+                        <Border x:Name="Bg" Background="{TemplateBinding Background}" BorderBrush="Transparent" BorderThickness="1"
+                                CornerRadius="{DynamicResource ControlCornerRadius}" SnapsToDevicePixels="True">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
                         <ControlTemplate.Triggers>
@@ -69,7 +57,7 @@
             <Setter Property="Margin" Value="0" />
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderBrush" Value="Transparent" />
-            <Setter Property="BorderThickness" Value="1.5" />
+            <Setter Property="BorderThickness" Value="1" />
             <Setter Property="Focusable" Value="False" />
             <Setter Property="FocusVisualStyle" Value="{x:Null}" />
             <Setter Property="Cursor" Value="Hand" />
@@ -81,15 +69,21 @@
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
                                 CornerRadius="11.5" SnapsToDevicePixels="True">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <Grid>
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                <!-- 选中态：内白环 + 外精密细框（钴蓝描边） -->
+                                <Ellipse x:Name="ActiveInnerRing" Width="18" Height="18" Stroke="#F2FFFFFF"
+                                         StrokeThickness="1.4" Visibility="Collapsed" IsHitTestVisible="False" />
+                            </Grid>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Ring" Property="Background" Value="{DynamicResource HoverPillBrush}" />
                             </Trigger>
                             <Trigger Property="Tag" Value="Active">
-                                <Setter TargetName="Ring" Property="Background" Value="{DynamicResource AccentTintBrush}" />
+                                <Setter TargetName="Ring" Property="Background" Value="{DynamicResource AccentSubtleBrush}" />
                                 <Setter TargetName="Ring" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                                <Setter TargetName="ActiveInnerRing" Property="Visibility" Value="Visible" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -112,7 +106,7 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="{x:Type Button}">
-                        <Border x:Name="Bg" Background="{TemplateBinding Background}" CornerRadius="7" SnapsToDevicePixels="True">
+                        <Border x:Name="Bg" Background="{TemplateBinding Background}" CornerRadius="{DynamicResource ControlCornerRadius}" SnapsToDevicePixels="True">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
                         <ControlTemplate.Triggers>
@@ -137,7 +131,7 @@
             <Setter Property="Padding" Value="10,0,12,0" />
             <Setter Property="Margin" Value="8,0,0,0" />
             <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
-            <Setter Property="Foreground" Value="#FFFFFFFF" />
+            <Setter Property="Foreground" Value="{DynamicResource AccentOnFillBrush}" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="Focusable" Value="False" />
             <Setter Property="FocusVisualStyle" Value="{x:Null}" />
@@ -146,7 +140,7 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="{x:Type Button}">
-                        <Border x:Name="Bg" Background="{TemplateBinding Background}" CornerRadius="14" SnapsToDevicePixels="True">
+                        <Border x:Name="Bg" Background="{TemplateBinding Background}" CornerRadius="{DynamicResource ControlCornerRadius}" SnapsToDevicePixels="True">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
                                               Margin="{TemplateBinding Padding}" />
                         </Border>
@@ -170,7 +164,7 @@
     <!-- 单行紧凑胶囊卡片：窗口边界即卡片边界，PositionNearPin 的 8px 停靠与夹紧按此精确计算 -->
     <Border x:Name="BarRoot" Background="{DynamicResource BarBackgroundBrush}"
             BorderBrush="{DynamicResource BarBorderBrush}" BorderThickness="1"
-            CornerRadius="20" Padding="9,5" SnapsToDevicePixels="True">
+            CornerRadius="{DynamicResource BarCornerRadius}" Padding="9,5" SnapsToDevicePixels="True">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
 
             <!-- ① 6 个矢量工具：快捷键 1-6 -->
@@ -288,9 +282,9 @@
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                     <Path Width="14" Height="14" Stretch="None" VerticalAlignment="Center" Margin="0,0,4,0"
                           Data="M 2.2,7.4 L 5.6,10.8 L 11.8,4.2"
-                          Stroke="#FFFFFFFF" StrokeThickness="1.8"
+                          Stroke="{DynamicResource AccentOnFillBrush}" StrokeThickness="1.8"
                           StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
-                    <TextBlock Text="完成" FontSize="12.5" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                    <TextBlock Text="完成" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentOnFillBrush}" VerticalAlignment="Center" />
                 </StackPanel>
             </Button>
         </StackPanel>

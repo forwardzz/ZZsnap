@@ -796,8 +796,8 @@ internal static partial class Program
             Assert(win.IsDarkTheme, "initial OcrResultWindow should be dark");
             SolidColorBrush darkBg = (SolidColorBrush)win.Resources["WindowBackgroundBrush"];
             SolidColorBrush darkSurface = (SolidColorBrush)win.Resources["SurfaceBrush"];
-            Assert(darkBg.Color == Color.FromArgb(0xFF, 0x14, 0x17, 0x1C), "dark WindowBackgroundBrush should be #14171C");
-            Assert(darkSurface.Color == Color.FromArgb(0xFF, 0x1D, 0x21, 0x28), "dark SurfaceBrush should be #1D2128");
+            Assert(darkBg.Color == ThemePalette.Get(true).WindowBackdrop, $"dark WindowBackgroundBrush should match ThemePalette.Get(true).WindowBackdrop {ThemePalette.Get(true).WindowBackdrop}, got {darkBg.Color}");
+            Assert(darkSurface.Color == ThemePalette.Get(true).SurfacePrimary, $"dark SurfaceBrush should match ThemePalette.Get(true).SurfacePrimary {ThemePalette.Get(true).SurfacePrimary}, got {darkSurface.Color}");
             Color darkBgValue = darkBg.Color;
             Color darkSurfaceValue = darkSurface.Color;
             win.ApplyTheme(false);
@@ -805,8 +805,8 @@ internal static partial class Program
             Assert(!win.IsDarkTheme, "ApplyTheme(false) must set IsDarkTheme=false");
             SolidColorBrush lightBg = (SolidColorBrush)win.Resources["WindowBackgroundBrush"];
             SolidColorBrush lightSurface = (SolidColorBrush)win.Resources["SurfaceBrush"];
-            Assert(lightBg.Color == Color.FromArgb(0xFF, 0xF3, 0xF5, 0xF8), "light WindowBackgroundBrush should be #F3F5F8");
-            Assert(lightSurface.Color == Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF), "light SurfaceBrush should be #FFFFFF");
+            Assert(lightBg.Color == ThemePalette.Get(false).WindowBackdrop, $"light WindowBackgroundBrush should match ThemePalette.Get(false).WindowBackdrop {ThemePalette.Get(false).WindowBackdrop}, got {lightBg.Color}");
+            Assert(lightSurface.Color == ThemePalette.Get(false).SurfacePrimary, $"light SurfaceBrush should match ThemePalette.Get(false).SurfacePrimary {ThemePalette.Get(false).SurfacePrimary}, got {lightSurface.Color}");
             Assert(lightBg.Color != darkBgValue && lightSurface.Color != darkSurfaceValue, "theme brushes must change between Dark and Light");
             win.ApplyTheme(true);
             Pump(120);
@@ -951,14 +951,14 @@ internal static partial class Program
             // Dark -> Light -> Dark 主题资源
             SolidColorBrush wDark = (SolidColorBrush)win.Resources["WindowBackgroundBrush"];
             SolidColorBrush wDarkSurface = (SolidColorBrush)win.Resources["SurfaceBrush"];
-            Assert(win.IsDarkTheme && wDark.Color == Color.FromArgb(0xFF, 0x14, 0x17, 0x1C), "ScrollCapture dark WindowBackgroundBrush expected #14171C");
-            Assert(wDarkSurface.Color == Color.FromArgb(0xFF, 0x1D, 0x21, 0x28), "ScrollCapture dark SurfaceBrush expected #1D2128");
+            Assert(win.IsDarkTheme && wDark.Color == ThemePalette.Get(true).WindowBackdrop, $"ScrollCapture dark WindowBackgroundBrush expected {ThemePalette.Get(true).WindowBackdrop}");
+            Assert(wDarkSurface.Color == ThemePalette.Get(true).SurfacePrimary, $"ScrollCapture dark SurfaceBrush expected {ThemePalette.Get(true).SurfacePrimary}");
             win.ApplyTheme(false);
             Pump(100);
             SolidColorBrush wLight = (SolidColorBrush)win.Resources["WindowBackgroundBrush"];
             SolidColorBrush wLightSurface = (SolidColorBrush)win.Resources["SurfaceBrush"];
-            Assert(!win.IsDarkTheme && wLight.Color == Color.FromArgb(0xFF, 0xF3, 0xF5, 0xF8), "ScrollCapture light WindowBackgroundBrush expected #F3F5F8");
-            Assert(wLightSurface.Color == Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF), "ScrollCapture light SurfaceBrush expected #FFFFFF");
+            Assert(!win.IsDarkTheme && wLight.Color == ThemePalette.Get(false).WindowBackdrop, $"ScrollCapture light WindowBackgroundBrush expected {ThemePalette.Get(false).WindowBackdrop}");
+            Assert(wLightSurface.Color == ThemePalette.Get(false).SurfacePrimary, $"ScrollCapture light SurfaceBrush expected {ThemePalette.Get(false).SurfacePrimary}");
             win.ApplyTheme(true);
             Pump(80);
             SolidColorBrush wBack = (SolidColorBrush)win.Resources["WindowBackgroundBrush"];

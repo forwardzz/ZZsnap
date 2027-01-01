@@ -111,17 +111,7 @@ public partial class PinQuickAnnotateBarWindow : Window
     public void ApplyTheme(bool isDarkTheme)
     {
         _isDarkTheme = isDarkTheme;
-        SetBrush("BarBackgroundBrush", isDarkTheme ? Argb(0xEE, 0x1B, 0x1F, 0x26) : Argb(0xF5, 0xFF, 0xFF, 0xFF));
-        SetBrush("BarBorderBrush", isDarkTheme ? Argb(0x3D, 0xFF, 0xFF, 0xFF) : Argb(0x2E, 0x1F, 0x23, 0x29));
-        SetBrush("IconBrush", isDarkTheme ? Rgb(0xF2, 0xF4, 0xF8) : Rgb(0x1F, 0x23, 0x29));
-        SetBrush("DividerBrush", isDarkTheme ? Argb(0x33, 0xFF, 0xFF, 0xFF) : Argb(0x26, 0x1F, 0x23, 0x29));
-        SetBrush("HoverPillBrush", isDarkTheme ? Argb(0x24, 0xFF, 0xFF, 0xFF) : Argb(0x14, 0x1F, 0x23, 0x29));
-        SetBrush("PressedPillBrush", isDarkTheme ? Argb(0x3A, 0xFF, 0xFF, 0xFF) : Argb(0x24, 0x1F, 0x23, 0x29));
-        SetBrush("AccentBrush", Rgb(0x12, 0xB7, 0xF5));
-        SetBrush("AccentHoverBrush", isDarkTheme ? Rgb(0x2B, 0xC1, 0xF8) : Rgb(0x0E, 0xA5, 0xE0));
-        SetBrush("AccentPressedBrush", Rgb(0x0B, 0x8F, 0xC5));
-        SetBrush("AccentTintBrush", isDarkTheme ? Argb(0x2E, 0x12, 0xB7, 0xF5) : Argb(0x1F, 0x12, 0xB7, 0xF5));
-        SetBrush("ColorDotStrokeBrush", isDarkTheme ? Argb(0x4D, 0xFF, 0xFF, 0xFF) : Argb(0x33, 0x1F, 0x23, 0x29));
+        ThemePalette.ApplyToResources(Resources, isDarkTheme);
         RefreshVisualState();
     }
 
@@ -309,24 +299,7 @@ public partial class PinQuickAnnotateBarWindow : Window
     private static bool SameRgb(Color left, Color right)
         => left.R == right.R && left.G == right.G && left.B == right.B;
 
-    private static Color Rgb(byte r, byte g, byte b) => Color.FromRgb(r, g, b);
-
-    private static Color Argb(byte a, byte r, byte g, byte b) => Color.FromArgb(a, r, g, b);
-
     private Brush GetBrush(string key) => Resources[key] as Brush ?? Brushes.Transparent;
-
-    private void SetBrush(string key, Color color)
-    {
-        if (Resources[key] is SolidColorBrush existing && !existing.IsFrozen)
-        {
-            if (existing.Color != color)
-            {
-                existing.Color = color;
-            }
-            return;
-        }
-        Resources[key] = new SolidColorBrush(color);
-    }
 
     // ───────────────────────── 生命周期与原生无焦点窗口样式 ─────────────────────────
 

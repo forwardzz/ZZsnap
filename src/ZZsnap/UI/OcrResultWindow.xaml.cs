@@ -11,6 +11,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
+using System.Windows.Threading;
 using Brush = System.Windows.Media.Brush;
 using Color = System.Windows.Media.Color;
 using Cursors = System.Windows.Input.Cursors;
@@ -30,12 +31,6 @@ namespace ZZsnap.UI;
 public partial class OcrResultWindow : Window
 {
     private enum BadgeMood { Idle, Working, Success, Error }
-
-    private const int DwmwaUseImmersiveDarkMode = 20;
-    private const int DwmwaUseImmersiveDarkModeLegacy = 19;
-
-    [DllImport("dwmapi.dll")]
-    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int dwAttribute, ref int pvAttribute, int cbAttribute);
 
     private readonly BitmapSource _sourceImage;
     private readonly IOcrService _ocrService;
@@ -125,25 +120,7 @@ public partial class OcrResultWindow : Window
     {
         _isDarkTheme = isDarkTheme;
 
-        SetBrush("WindowBackgroundBrush", isDarkTheme ? Rgb(0x14, 0x17, 0x1C) : Rgb(0xF3, 0xF5, 0xF8));
-        SetBrush("SurfaceBrush", isDarkTheme ? Rgb(0x1D, 0x21, 0x28) : Rgb(0xFF, 0xFF, 0xFF));
-        SetBrush("BorderBrush", isDarkTheme ? Rgb(0x2D, 0x33, 0x3D) : Rgb(0xDD, 0xE2, 0xE9));
-        SetBrush("TextPrimaryBrush", isDarkTheme ? Rgb(0xF3, 0xF5, 0xF7) : Rgb(0x1F, 0x23, 0x29));
-        SetBrush("TextSecondaryBrush", isDarkTheme ? Rgb(0x9C, 0xA6, 0xB5) : Rgb(0x6B, 0x72, 0x80));
-        SetBrush("InputBackgroundBrush", isDarkTheme ? Rgb(0x1B, 0x1F, 0x26) : Rgb(0xFF, 0xFF, 0xFF));
-        SetBrush("ButtonHoverBrush", isDarkTheme ? Rgb(0x2E, 0x35, 0x40) : Rgb(0xEA, 0xF2, 0xFB));
-        SetBrush("FieldBorderBrush", isDarkTheme ? Rgb(0x3A, 0x42, 0x50) : Rgb(0xD2, 0xD8, 0xE0));
-        SetBrush("SeparatorBrush", isDarkTheme ? Rgb(0x2A, 0x30, 0x39) : Rgb(0xE8, 0xEC, 0xF1));
-        SetBrush("BadgeBackgroundBrush", isDarkTheme ? Rgb(0x16, 0x30, 0x3D) : Rgb(0xEA, 0xF7, 0xFD));
-        SetBrush("ImageBackdropBrush", isDarkTheme ? Rgb(0x10, 0x13, 0x18) : Rgb(0xED, 0xF0, 0xF4));
-        SetBrush("DangerBrush", isDarkTheme ? Rgb(0xFF, 0x7B, 0x7F) : Rgb(0xD9, 0x30, 0x36));
-        SetBrush("SuccessBrush", isDarkTheme ? Rgb(0x3D, 0xD1, 0x70) : Rgb(0x1F, 0x9E, 0x57));
-        SetBrush("AccentBrush", Rgb(0x12, 0xB7, 0xF5));
-        SetBrush("AccentHoverBrush", isDarkTheme ? Rgb(0x28, 0xBE, 0xF7) : Rgb(0x0E, 0xA5, 0xE0));
-        SetBrush("AccentPressedBrush", Rgb(0x0B, 0x8F, 0xC5));
-        SetBrush("OverlayBoxStrokeBrush", Rgb(0x12, 0xB7, 0xF5));
-        SetBrush("OverlayBoxFillBrush", Color.FromArgb(0x1F, 0x12, 0xB7, 0xF5));
-        SetBrush("OverlayBoxActiveFillBrush", Color.FromArgb(0x59, 0x12, 0xB7, 0xF5));
+        ThemePalette.ApplyToResources(Resources, isDarkTheme);
 
         ApplyWindowChromeTheme();
     }
@@ -350,21 +327,6 @@ internal Task SwitchLanguageAsync(string languageTag)
         return string.Equals(trimmed, "auto", StringComparison.OrdinalIgnoreCase) ? null : trimmed;
     }
 
-    private static Color Rgb(byte r, byte g, byte b) => Color.FromRgb(r, g, b);
-
-    private void SetBrush(string key, Color color)
-    {
-        if (Resources[key] is SolidColorBrush existing && !existing.IsFrozen)
-        {
-            if (existing.Color != color)
-            {
-                existing.Color = color;
-            }
-            return;
-        }
-        Resources[key] = new SolidColorBrush(color);
-    }
-
     private void ApplyWindowChromeTheme()
     {
         IntPtr hwnd = new WindowInteropHelper(this).Handle;
@@ -372,16 +334,7 @@ internal Task SwitchLanguageAsync(string languageTag)
         {
             return;
         }
-        int useDark = _isDarkTheme ? 1 : 0;
-        try
-        {
-            _ = DwmSetWindowAttribute(hwnd, DwmwaUseImmersiveDarkMode, ref useDark, sizeof(int));
-            _ = DwmSetWindowAttribute(hwnd, DwmwaUseImmersiveDarkModeLegacy, ref useDark, sizeof(int));
-        }
-        catch (Exception)
-        {
-            // DWM 暗色标题栏属于视觉增益，旧系统不支持时静默降级。
-        }
+        ThemePalette.ApplyWindowChromeTheme(hwnd, _isDarkTheme);
     }
 
     // ───────────────────────── 识别流程 ─────────────────────────
@@ -431,23 +384,28 @@ internal Task SwitchLanguageAsync(string languageTag)
         try
         {
             OcrRecognitionResult result = await _ocrService.RecognizeAsync(_sourceImage, languageTag, cts.Token);
-            if (_isClosed || generation != Volatile.Read(ref _generation))
-            {
-                return;
-            }
             if (result is null)
             {
                 result = CreateFailure(languageTag, "OCR 服务未返回识别结果");
             }
-            _lastResult = result;
-            if (result.Success)
+            // 构造阶段（Show/PushFrame 之前）调用时 SynchronizationContext 可能为 null，
+            // await 续体会落到线程池；统一通过 Dispatcher 切回窗口线程再更新 UI。
+            await RunOnUiThreadAsync(() =>
             {
-                ApplySuccessUi(result);
-            }
-            else
-            {
-                ApplyFailureUi(result);
-            }
+                if (_isClosed || generation != Volatile.Read(ref _generation))
+                {
+                    return;
+                }
+                _lastResult = result;
+                if (result.Success)
+                {
+                    ApplySuccessUi(result);
+                }
+                else
+                {
+                    ApplyFailureUi(result);
+                }
+            });
         }
         catch (OperationCanceledException) when (_isClosed)
         {
@@ -460,12 +418,16 @@ internal Task SwitchLanguageAsync(string languageTag)
         }
         catch (Exception ex)
         {
-            if (!_isClosed && generation == Volatile.Read(ref _generation))
+            OcrRecognitionResult failure = CreateFailure(languageTag, ex.Message);
+            await RunOnUiThreadAsync(() =>
             {
-                OcrRecognitionResult failure = CreateFailure(languageTag, ex.Message);
+                if (_isClosed || generation != Volatile.Read(ref _generation))
+                {
+                    return;
+                }
                 _lastResult = failure;
                 ApplyFailureUi(failure);
-            }
+            });
         }
         finally
         {
@@ -477,6 +439,44 @@ internal Task SwitchLanguageAsync(string languageTag)
                 }
             }
             cts.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// 若当前不在窗口 Dispatcher 线程（例如无 SynchronizationContext 时 await 续体落到线程池），
+    /// 则通过 Dispatcher.InvokeAsync 切回窗口线程执行 <paramref name="action"/>；Dispatcher 已关闭时静默忽略。
+    /// </summary>
+    private async Task RunOnUiThreadAsync(Action action)
+    {
+        if (_isClosed)
+        {
+            return;
+        }
+        Dispatcher dispatcher = Dispatcher;
+        if (dispatcher.CheckAccess())
+        {
+            action();
+            return;
+        }
+        if (dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished)
+        {
+            return;
+        }
+        try
+        {
+            await dispatcher.InvokeAsync(action);
+        }
+        catch (TaskCanceledException)
+        {
+            // Dispatcher 正在关闭，排队中的更新被取消：静默丢弃。
+        }
+        catch (OperationCanceledException)
+        {
+            // 同上（部分运行时以 OperationCanceledException 结束已取消的 DispatcherOperation）。
+        }
+        catch (InvalidOperationException)
+        {
+            // Dispatcher 已关闭或队列已禁用：安全降级，不再触碰已销毁的窗口。
         }
     }
 

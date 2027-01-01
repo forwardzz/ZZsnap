@@ -155,22 +155,7 @@ public partial class ScrollCaptureWindow : Window
     public void ApplyTheme(bool isDarkTheme)
     {
         _isDarkTheme = isDarkTheme;
-        SetBrush("WindowBackgroundBrush", isDarkTheme ? Rgb(0x14, 0x17, 0x1C) : Rgb(0xF3, 0xF5, 0xF8));
-        SetBrush("SurfaceBrush", isDarkTheme ? Rgb(0x1D, 0x21, 0x28) : Rgb(0xFF, 0xFF, 0xFF));
-        SetBrush("BorderBrush", isDarkTheme ? Rgb(0x2D, 0x33, 0x3D) : Rgb(0xDD, 0xE2, 0xE9));
-        SetBrush("TextPrimaryBrush", isDarkTheme ? Rgb(0xF3, 0xF5, 0xF7) : Rgb(0x1F, 0x23, 0x29));
-        SetBrush("TextSecondaryBrush", isDarkTheme ? Rgb(0x9C, 0xA6, 0xB5) : Rgb(0x6B, 0x72, 0x80));
-        SetBrush("InputBackgroundBrush", isDarkTheme ? Rgb(0x1B, 0x1F, 0x26) : Rgb(0xF7, 0xF9, 0xFB));
-        SetBrush("ButtonHoverBrush", isDarkTheme ? Rgb(0x2E, 0x35, 0x40) : Rgb(0xEA, 0xF2, 0xFB));
-        SetBrush("FieldBorderBrush", isDarkTheme ? Rgb(0x3A, 0x42, 0x50) : Rgb(0xD2, 0xD8, 0xE0));
-        SetBrush("PreviewBackdropBrush", isDarkTheme ? Rgb(0x11, 0x14, 0x19) : Rgb(0xED, 0xF0, 0xF4));
-        SetBrush("AccentBrush", Rgb(0x12, 0xB7, 0xF5));
-        SetBrush("AccentHoverBrush", isDarkTheme ? Rgb(0x28, 0xBE, 0xF7) : Rgb(0x0E, 0xA5, 0xE0));
-        SetBrush("AccentPressedBrush", Rgb(0x0B, 0x8F, 0xC5));
-        SetBrush("SuccessBrush", isDarkTheme ? Rgb(0x3D, 0xD1, 0x70) : Rgb(0x1F, 0x9E, 0x57));
-        SetBrush("WarningBrush", isDarkTheme ? Rgb(0xF5, 0xB3, 0x42) : Rgb(0xD9, 0x8A, 0x12));
-        SetBrush("ManualBrush", isDarkTheme ? Rgb(0xA7, 0x8B, 0xFA) : Rgb(0x7C, 0x5C, 0xFC));
-        SetBrush("DangerBrush", isDarkTheme ? Rgb(0xFF, 0x7B, 0x7F) : Rgb(0xD9, 0x30, 0x36));
+        ThemePalette.ApplyToResources(Resources, isDarkTheme);
     }
 
     // ───────────────────────── 内部测试钩子 ─────────────────────────
@@ -326,7 +311,7 @@ public partial class ScrollCaptureWindow : Window
         try
         {
             MonitorLayout layout = ResolveMonitor(_captureBounds);
-            overlay = new CaptureFrameOverlayWindow(_captureBounds, layout.DpiX, layout.DpiY);
+            overlay = new CaptureFrameOverlayWindow(_captureBounds, layout.DpiX, layout.DpiY, _isDarkTheme);
             overlay.Show();
             overlay.ApplyNativeState();
             _overlay = overlay;
@@ -880,21 +865,6 @@ public partial class ScrollCaptureWindow : Window
 
     // ───────────────────────── 小工具与交互 ─────────────────────────
 
-    private static Color Rgb(byte r, byte g, byte b) => Color.FromRgb(r, g, b);
-
-    private void SetBrush(string key, Color color)
-    {
-        if (Resources[key] is SolidColorBrush existing && !existing.IsFrozen)
-        {
-            if (existing.Color != color)
-            {
-                existing.Color = color;
-            }
-            return;
-        }
-        Resources[key] = new SolidColorBrush(color);
-    }
-
     private void TitleDragArea_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         if (e.ButtonState != MouseButtonState.Pressed)
@@ -968,7 +938,7 @@ public partial class ScrollCaptureWindow : Window
         private readonly Border _frameBorder;
         private bool _dpiAdjusted;
 
-        public CaptureFrameOverlayWindow(PhysicalRect bounds, uint dpiX, uint dpiY)
+        public CaptureFrameOverlayWindow(PhysicalRect bounds, uint dpiX, uint dpiY, bool isDarkTheme)
         {
             _bounds = bounds;
             Title = "ZZsnap 长截图选区外框";
@@ -991,7 +961,7 @@ public partial class ScrollCaptureWindow : Window
             double scaleX = Math.Max(1.0, dpiX / 96.0);
             double scaleY = Math.Max(1.0, dpiY / 96.0);
             double scale = Math.Max(scaleX, scaleY);
-            var accent = new SolidColorBrush(Color.FromRgb(0x12, 0xB7, 0xF5));
+            var accent = new SolidColorBrush(ThemePalette.Get(isDarkTheme).Accent);
             accent.Freeze();
             _frameBorder = new Border
             {

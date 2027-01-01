@@ -18,61 +18,72 @@
         FontFamily="Segoe UI, Microsoft YaHei UI">
     <Window.Resources>
         <!-- 主题画刷：Dark 默认值；ApplyTheme 在构造时按 AppSettings.ThemeMode 切换 Dark/Light 两套高对比配色 -->
-        <SolidColorBrush x:Key="CardBackgroundBrush" Color="#EE1F2329" />
-        <SolidColorBrush x:Key="CardBorderBrush" Color="#33FFFFFF" />
-        <SolidColorBrush x:Key="ToolTipBackgroundBrush" Color="#F51F2329" />
-        <SolidColorBrush x:Key="ToolTipBorderBrush" Color="#40FFFFFF" />
-        <SolidColorBrush x:Key="ToolTipForegroundBrush" Color="#FFF5F6F7" />
-        <SolidColorBrush x:Key="PopupBackgroundBrush" Color="#F51F2329" />
-        <SolidColorBrush x:Key="PopupBorderBrush" Color="#40FFFFFF" />
-        <SolidColorBrush x:Key="PopupItemForegroundBrush" Color="#E9EBEE" />
-        <SolidColorBrush x:Key="ToolForegroundBrush" Color="#E9EBEE" />
-        <SolidColorBrush x:Key="ToolHoverBrush" Color="#26FFFFFF" />
-        <SolidColorBrush x:Key="AccentBrush" Color="#FF12B7F5" />
-        <SolidColorBrush x:Key="AccentHoverBrush" Color="#FF28BEF7" />
-        <SolidColorBrush x:Key="CompleteBrush" Color="#FF2FBF63" />
-        <SolidColorBrush x:Key="CompleteHoverBrush" Color="#FF3DD170" />
-        <SolidColorBrush x:Key="OptionHoverBrush" Color="#24FFFFFF" />
-        <SolidColorBrush x:Key="SwatchHoverBrush" Color="#1FFFFFFF" />
-        <SolidColorBrush x:Key="SwatchActiveBackgroundBrush" Color="#1FFFFFFF" />
-        <SolidColorBrush x:Key="SwatchActiveHoverBrush" Color="#2EFFFFFF" />
-        <SolidColorBrush x:Key="OptionDotBrush" Color="#FFFFFFFF" />
-        <SolidColorBrush x:Key="SwatchOutlineBrush" Color="#66FFFFFF" />
-        <SolidColorBrush x:Key="PreviewBorderBrush" Color="#E6FFFFFF" />
-        <SolidColorBrush x:Key="FontInputBackgroundBrush" Color="#1FFFFFFF" />
-        <SolidColorBrush x:Key="FontInputForegroundBrush" Color="#FFFFFFFF" />
-        <SolidColorBrush x:Key="FontInputBorderBrush" Color="#30FFFFFF" />
-        <SolidColorBrush x:Key="FontInputHoverBrush" Color="#33FFFFFF" />
-        <SolidColorBrush x:Key="FontInputFocusBackgroundBrush" Color="#33FFFFFF" />
-        <SolidColorBrush x:Key="SeparatorBrush" Color="#2EFFFFFF" />
-        <SolidColorBrush x:Key="TextPrimaryBrush" Color="#FFF5F6F7" />
-        <SolidColorBrush x:Key="TextSecondaryBrush" Color="#B8FFFFFF" />
-        <SolidColorBrush x:Key="TextMutedBrush" Color="#99FFFFFF" />
-        <SolidColorBrush x:Key="TextTertiaryBrush" Color="#A6FFFFFF" />
-        <SolidColorBrush x:Key="MagnifierZoomBackgroundBrush" Color="#FF0B0D10" />
-        <SolidColorBrush x:Key="MagnifierZoomBorderBrush" Color="#33FFFFFF" />
-        <SolidColorBrush x:Key="SliderTrackBrush" Color="#33FFFFFF" />
-        <SolidColorBrush x:Key="SliderThumbBrush" Color="#FFF5F6F7" />
-        <SolidColorBrush x:Key="SliderThumbBorderBrush" Color="#FF12B7F5" />
+        <!-- 方案 A 精密仪器风暗色默认值：运行时由 ApplyTheme -> ThemePalette.ApplyToResources 整体覆盖 -->
+        <SolidColorBrush x:Key="CardBackgroundBrush" Color="#F51A1D23" />
+        <SolidColorBrush x:Key="CardBorderBrush" Color="#FF3E4656" />
+        <SolidColorBrush x:Key="OverlayBorderBrush" Color="#4DA8B5CC" />
+        <SolidColorBrush x:Key="BorderStrongBrush" Color="#FF3E4656" />
+        <SolidColorBrush x:Key="DividerBrush" Color="#FF2D333E" />
+        <SolidColorBrush x:Key="ToolTipBackgroundBrush" Color="#F51A1D23" />
+        <SolidColorBrush x:Key="ToolTipBorderBrush" Color="#FF3E4656" />
+        <SolidColorBrush x:Key="ToolTipForegroundBrush" Color="#FFF0F2F6" />
+        <SolidColorBrush x:Key="PopupBackgroundBrush" Color="#F51A1D23" />
+        <SolidColorBrush x:Key="PopupBorderBrush" Color="#FF3E4656" />
+        <SolidColorBrush x:Key="PopupItemForegroundBrush" Color="#FFF0F2F6" />
+        <SolidColorBrush x:Key="ToolForegroundBrush" Color="#FFF0F2F6" />
+        <SolidColorBrush x:Key="ToolHoverBrush" Color="#FF2F3542" />
+        <SolidColorBrush x:Key="AccentBrush" Color="#FF2F6FED" />
+        <SolidColorBrush x:Key="AccentHoverBrush" Color="#FF417DF2" />
+        <SolidColorBrush x:Key="AccentPressedBrush" Color="#FF245CD4" />
+        <SolidColorBrush x:Key="AccentSubtleBrush" Color="#262F6FED" />
+        <SolidColorBrush x:Key="AccentBorderBrush" Color="#FF5288F5" />
+        <SolidColorBrush x:Key="AccentOnFillBrush" Color="#FFFFFFFF" />
+        <SolidColorBrush x:Key="SuccessBrush" Color="#FF27A86A" />
+        <SolidColorBrush x:Key="DangerBrush" Color="#FFE04B4B" />
+        <SolidColorBrush x:Key="CompleteBrush" Color="#FF2F6FED" />
+        <SolidColorBrush x:Key="CompleteHoverBrush" Color="#FF417DF2" />
+        <SolidColorBrush x:Key="OptionHoverBrush" Color="#FF2F3542" />
+        <SolidColorBrush x:Key="SwatchHoverBrush" Color="#FF2F3542" />
+        <SolidColorBrush x:Key="SwatchActiveBackgroundBrush" Color="#262F6FED" />
+        <SolidColorBrush x:Key="SwatchActiveHoverBrush" Color="#FF384050" />
+        <SolidColorBrush x:Key="OptionDotBrush" Color="#FFF0F2F6" />
+        <SolidColorBrush x:Key="SwatchOutlineBrush" Color="#FF3E4656" />
+        <SolidColorBrush x:Key="PreviewBorderBrush" Color="#FF3E4656" />
+        <SolidColorBrush x:Key="FontInputBackgroundBrush" Color="#FF22262E" />
+        <SolidColorBrush x:Key="FontInputForegroundBrush" Color="#FFF0F2F6" />
+        <SolidColorBrush x:Key="FontInputBorderBrush" Color="#FF3E4656" />
+        <SolidColorBrush x:Key="FontInputHoverBrush" Color="#FF2F3542" />
+        <SolidColorBrush x:Key="FontInputFocusBackgroundBrush" Color="#FF2F3542" />
+        <SolidColorBrush x:Key="SeparatorBrush" Color="#FF2D333E" />
+        <SolidColorBrush x:Key="TextPrimaryBrush" Color="#FFF0F2F6" />
+        <SolidColorBrush x:Key="TextSecondaryBrush" Color="#FF98A2B3" />
+        <SolidColorBrush x:Key="TextMutedBrush" Color="#FF6B7485" />
+        <SolidColorBrush x:Key="TextTertiaryBrush" Color="#FF98A2B3" />
+        <SolidColorBrush x:Key="MagnifierZoomBackgroundBrush" Color="#FF131519" />
+        <SolidColorBrush x:Key="MagnifierZoomBorderBrush" Color="#FF3E4656" />
+        <SolidColorBrush x:Key="SliderTrackBrush" Color="#FF3E4656" />
+        <SolidColorBrush x:Key="SliderThumbBrush" Color="#FFF0F2F6" />
+        <SolidColorBrush x:Key="SliderThumbBorderBrush" Color="#FF2F6FED" />
         <SolidColorBrush x:Key="InlineTextBackgroundBrush" Color="#26000000" />
-        <SolidColorBrush x:Key="InlineTextBorderBrush" Color="#CC12B7F5" />
-        <SolidColorBrush x:Key="ContextMenuBackgroundBrush" Color="#F51F2329" />
-        <SolidColorBrush x:Key="ContextMenuBorderBrush" Color="#40FFFFFF" />
-        <SolidColorBrush x:Key="ContextMenuForegroundBrush" Color="#FFF5F6F7" />
-        <SolidColorBrush x:Key="ContextMenuHoverBrush" Color="#24FFFFFF" />
-        <SolidColorBrush x:Key="ContextMenuShortcutBrush" Color="#99FFFFFF" />
-        <SolidColorBrush x:Key="ContextMenuDisabledBrush" Color="#66FFFFFF" />
-        <SolidColorBrush x:Key="ContextMenuSeparatorBrush" Color="#2EFFFFFF" />
-        <SolidColorBrush x:Key="ShapeCapsuleBackgroundBrush" Color="#F01D2229" />
-        <SolidColorBrush x:Key="ShapeCapsuleBorderBrush" Color="#2EFFFFFF" />
-        <SolidColorBrush x:Key="ShapeKeycapBackgroundBrush" Color="#1AFFFFFF" />
-        <SolidColorBrush x:Key="ShapeKeycapBorderBrush" Color="#2EFFFFFF" />
-        <SolidColorBrush x:Key="ShapeKeycapForegroundBrush" Color="#B8FFFFFF" />
+        <SolidColorBrush x:Key="InlineTextBorderBrush" Color="#FF5288F5" />
+        <SolidColorBrush x:Key="ContextMenuBackgroundBrush" Color="#F51A1D23" />
+        <SolidColorBrush x:Key="ContextMenuBorderBrush" Color="#FF3E4656" />
+        <SolidColorBrush x:Key="ContextMenuForegroundBrush" Color="#FFF0F2F6" />
+        <SolidColorBrush x:Key="ContextMenuHoverBrush" Color="#FF2F3542" />
+        <SolidColorBrush x:Key="ContextMenuShortcutBrush" Color="#FF98A2B3" />
+        <SolidColorBrush x:Key="ContextMenuDisabledBrush" Color="#FF6B7485" />
+        <SolidColorBrush x:Key="ContextMenuSeparatorBrush" Color="#FF2D333E" />
+        <!-- 遮罩卡片与形状胶囊统一使用 OverlaySurface 冻结色板，由 ApplyTheme 按主题精确覆写 -->
+        <SolidColorBrush x:Key="ShapeCapsuleBackgroundBrush" Color="#F51A1D23" />
+        <SolidColorBrush x:Key="ShapeCapsuleBorderBrush" Color="#FF3E4656" />
+        <SolidColorBrush x:Key="ShapeKeycapBackgroundBrush" Color="#FF22262E" />
+        <SolidColorBrush x:Key="ShapeKeycapBorderBrush" Color="#FF3E4656" />
+        <SolidColorBrush x:Key="ShapeKeycapForegroundBrush" Color="#FF98A2B3" />
         <!-- 主题化 ToolTip：颜色由 CreateDarkToolTip 按当前主题显式注入，TemplateBinding 保证跨 Popup 仍然生效 -->
         <Style TargetType="{x:Type ToolTip}">
-            <Setter Property="Foreground" Value="#FFF5F6F7" />
-            <Setter Property="Background" Value="#F51F2329" />
-            <Setter Property="BorderBrush" Value="#40FFFFFF" />
+            <Setter Property="Foreground" Value="{DynamicResource ToolTipForegroundBrush}" />
+            <Setter Property="Background" Value="{DynamicResource ToolTipBackgroundBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource ToolTipBorderBrush}" />
             <Setter Property="FontFamily" Value="Segoe UI, Microsoft YaHei UI" />
             <Setter Property="FontSize" Value="11.5" />
             <Setter Property="FontWeight" Value="Normal" />
@@ -112,18 +123,22 @@
                     <ControlTemplate TargetType="{x:Type Button}">
                         <Border x:Name="Bg"
                                 Background="{TemplateBinding Background}"
-                                CornerRadius="5"
+                                BorderBrush="Transparent"
+                                BorderThickness="1"
+                                CornerRadius="6"
                                 SnapsToDevicePixels="True">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="Tag" Value="Active">
-                                <Setter TargetName="Bg" Property="Background" Value="{DynamicResource AccentBrush}" />
-                                <Setter Property="Foreground" Value="#FFFFFFFF" />
+                                <Setter TargetName="Bg" Property="Background" Value="{DynamicResource AccentSubtleBrush}" />
+                                <Setter TargetName="Bg" Property="BorderBrush" Value="{DynamicResource AccentBorderBrush}" />
+                                <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
                             </Trigger>
                             <Trigger Property="Tag" Value="Complete">
                                 <Setter TargetName="Bg" Property="Background" Value="{DynamicResource CompleteBrush}" />
-                                <Setter Property="Foreground" Value="#FFFFFFFF" />
+                                <Setter TargetName="Bg" Property="BorderBrush" Value="{DynamicResource CompleteBrush}" />
+                                <Setter Property="Foreground" Value="{DynamicResource AccentOnFillBrush}" />
                             </Trigger>
                             <MultiTrigger>
                                 <MultiTrigger.Conditions>
@@ -137,7 +152,8 @@
                                     <Condition Property="IsMouseOver" Value="True" />
                                     <Condition Property="Tag" Value="Active" />
                                 </MultiTrigger.Conditions>
-                                <Setter TargetName="Bg" Property="Background" Value="{DynamicResource AccentHoverBrush}" />
+                                <Setter TargetName="Bg" Property="Background" Value="{DynamicResource AccentSubtleBrush}" />
+                                <Setter TargetName="Bg" Property="BorderBrush" Value="{DynamicResource AccentBorderBrush}" />
                             </MultiTrigger>
                             <MultiTrigger>
                                 <MultiTrigger.Conditions>
@@ -186,8 +202,8 @@
             <Setter Property="SnapsToDevicePixels" Value="True" />
             <Style.Triggers>
                 <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType={x:Type Button}}}" Value="Active">
-                    <Setter Property="Background" Value="#33FFFFFF" />
-                    <Setter Property="BorderBrush" Value="#33FFFFFF" />
+                    <Setter Property="Background" Value="{DynamicResource AccentSubtleBrush}" />
+                    <Setter Property="BorderBrush" Value="{DynamicResource AccentBorderBrush}" />
                 </DataTrigger>
             </Style.Triggers>
         </Style>
@@ -195,12 +211,12 @@
         <Style x:Key="ShapeKeycapTextStyle" TargetType="{x:Type TextBlock}">
             <Setter Property="Foreground" Value="{DynamicResource ShapeKeycapForegroundBrush}" />
             <Setter Property="FontSize" Value="10" />
-            <Setter Property="FontFamily" Value="Consolas, Segoe UI" />
+            <Setter Property="FontFamily" Value="{DynamicResource MonoFontFamily}" />
             <Setter Property="HorizontalAlignment" Value="Center" />
             <Setter Property="VerticalAlignment" Value="Center" />
             <Style.Triggers>
                 <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType={x:Type Button}}}" Value="Active">
-                    <Setter Property="Foreground" Value="#FFFFFFFF" />
+                    <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
                 </DataTrigger>
             </Style.Triggers>
         </Style>
@@ -225,7 +241,7 @@
                         <Border x:Name="Bg"
                                 Background="{TemplateBinding Background}"
                                 Padding="{TemplateBinding Padding}"
-                                CornerRadius="9"
+                                CornerRadius="6"
                                 SnapsToDevicePixels="True">
                             <ContentPresenter HorizontalAlignment="Center"
                                               VerticalAlignment="Center"
@@ -233,7 +249,7 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="Tag" Value="Active">
-                                <Setter Property="Foreground" Value="#FFFFFFFF" />
+                                <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
                             </Trigger>
                             <MultiTrigger>
                                 <MultiTrigger.Conditions>
@@ -270,14 +286,17 @@
                     <ControlTemplate TargetType="{x:Type Button}">
                         <Border x:Name="Bg"
                                 Background="Transparent"
-                                CornerRadius="5"
+                                BorderBrush="Transparent"
+                                BorderThickness="1"
+                                CornerRadius="6"
                                 SnapsToDevicePixels="True">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="Tag" Value="Active">
-                                <Setter TargetName="Bg" Property="Background" Value="{DynamicResource AccentBrush}" />
-                                <Setter Property="Foreground" Value="#FFFFFFFF" />
+                                <Setter TargetName="Bg" Property="Background" Value="{DynamicResource AccentSubtleBrush}" />
+                                <Setter TargetName="Bg" Property="BorderBrush" Value="{DynamicResource AccentBorderBrush}" />
+                                <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
                             </Trigger>
                             <MultiTrigger>
                                 <MultiTrigger.Conditions>
@@ -291,7 +310,8 @@
                                     <Condition Property="IsMouseOver" Value="True" />
                                     <Condition Property="Tag" Value="Active" />
                                 </MultiTrigger.Conditions>
-                                <Setter TargetName="Bg" Property="Background" Value="{DynamicResource AccentHoverBrush}" />
+                                <Setter TargetName="Bg" Property="Background" Value="{DynamicResource AccentSubtleBrush}" />
+                                <Setter TargetName="Bg" Property="BorderBrush" Value="{DynamicResource AccentBorderBrush}" />
                             </MultiTrigger>
                             <Trigger Property="IsPressed" Value="True">
                                 <Setter Property="Opacity" Value="0.72" />
@@ -328,7 +348,7 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="Tag" Value="Active">
-                                <Setter TargetName="Ring" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                                <Setter TargetName="Ring" Property="BorderBrush" Value="{DynamicResource AccentBorderBrush}" />
                                 <Setter TargetName="Ring" Property="Background" Value="{DynamicResource SwatchActiveBackgroundBrush}" />
                             </Trigger>
                             <MultiTrigger>
@@ -374,7 +394,7 @@
                     <ControlTemplate TargetType="{x:Type Button}">
                         <Border x:Name="Bg"
                                 Background="Transparent"
-                                CornerRadius="4"
+                                CornerRadius="6"
                                 SnapsToDevicePixels="True">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
@@ -408,7 +428,7 @@
             <Setter Property="Foreground" Value="{DynamicResource FontInputForegroundBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource FontInputBorderBrush}" />
             <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="FontFamily" Value="Segoe UI, Microsoft YaHei UI" />
+            <Setter Property="FontFamily" Value="{DynamicResource MonoFontFamily}" />
             <Setter Property="FontSize" Value="12.5" />
             <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="TextAlignment" Value="Center" />
@@ -426,7 +446,7 @@
                                 Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
-                                CornerRadius="4"
+                                CornerRadius="6"
                                 SnapsToDevicePixels="True">
                             <ScrollViewer x:Name="PART_ContentHost"
                                           Margin="2,0"
@@ -471,7 +491,7 @@
                     <ControlTemplate TargetType="{x:Type Button}">
                         <Border x:Name="Bg"
                                 Background="Transparent"
-                                CornerRadius="4"
+                                CornerRadius="6"
                                 SnapsToDevicePixels="True">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
@@ -514,14 +534,17 @@
                     <ControlTemplate TargetType="{x:Type Button}">
                         <Border x:Name="Bg"
                                 Background="Transparent"
-                                CornerRadius="4"
+                                BorderBrush="Transparent"
+                                BorderThickness="1"
+                                CornerRadius="6"
                                 SnapsToDevicePixels="True">
                             <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center" />
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="Tag" Value="Active">
-                                <Setter TargetName="Bg" Property="Background" Value="{DynamicResource AccentBrush}" />
-                                <Setter Property="Foreground" Value="#FFFFFFFF" />
+                                <Setter TargetName="Bg" Property="Background" Value="{DynamicResource AccentSubtleBrush}" />
+                                <Setter TargetName="Bg" Property="BorderBrush" Value="{DynamicResource AccentBorderBrush}" />
+                                <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
                             </Trigger>
                             <MultiTrigger>
                                 <MultiTrigger.Conditions>
@@ -535,7 +558,8 @@
                                     <Condition Property="IsMouseOver" Value="True" />
                                     <Condition Property="Tag" Value="Active" />
                                 </MultiTrigger.Conditions>
-                                <Setter TargetName="Bg" Property="Background" Value="{DynamicResource AccentHoverBrush}" />
+                                <Setter TargetName="Bg" Property="Background" Value="{DynamicResource AccentSubtleBrush}" />
+                                <Setter TargetName="Bg" Property="BorderBrush" Value="{DynamicResource AccentBorderBrush}" />
                             </MultiTrigger>
                             <Trigger Property="IsPressed" Value="True">
                                 <Setter Property="Opacity" Value="0.72" />
@@ -647,7 +671,7 @@
                                 Padding="4"
                                 SnapsToDevicePixels="True">
                             <Border.Effect>
-                                <DropShadowEffect BlurRadius="18" ShadowDepth="4" Direction="270" Opacity="0.45" Color="#000000" />
+                                <DropShadowEffect BlurRadius="10" ShadowDepth="2" Direction="270" Opacity="0.22" Color="#000000" RenderingBias="Performance" />
                             </Border.Effect>
                             <ScrollViewer VerticalScrollBarVisibility="Auto"
                                           HorizontalScrollBarVisibility="Disabled"
@@ -675,7 +699,7 @@
                     <ControlTemplate TargetType="{x:Type MenuItem}">
                         <Border x:Name="Bg"
                                 Background="Transparent"
-                                CornerRadius="4"
+                                CornerRadius="6"
                                 Padding="{TemplateBinding Padding}"
                                 SnapsToDevicePixels="True">
                             <Grid>
@@ -759,37 +783,31 @@
             <Border x:Name="SizeCapsule"
                     Visibility="Collapsed"
                     Background="{DynamicResource CardBackgroundBrush}"
-                    BorderBrush="{DynamicResource CardBorderBrush}"
+                    BorderBrush="{DynamicResource BorderStrongBrush}"
                     BorderThickness="1"
                     CornerRadius="4"
                     Padding="8,3"
                     IsHitTestVisible="False"
                     SnapsToDevicePixels="True">
-                <Border.Effect>
-                    <DropShadowEffect BlurRadius="10" ShadowDepth="2" Direction="270" Opacity="0.32" Color="#000000" />
-                </Border.Effect>
                 <TextBlock x:Name="SizeCapsuleText"
                            Text="0 × 0"
                            Foreground="{DynamicResource TextPrimaryBrush}"
                            FontSize="11.5"
                            FontWeight="SemiBold"
-                           FontFamily="Segoe UI, Microsoft YaHei UI" />
+                           FontFamily="{DynamicResource MonoFontFamily}" />
             </Border>
 
             <!-- 像素放大镜卡片 -->
             <Border x:Name="MagnifierCard"
                     Visibility="Collapsed"
                     Width="196"
-                    Background="{DynamicResource PopupBackgroundBrush}"
-                    BorderBrush="{DynamicResource PopupBorderBrush}"
+                    Background="{DynamicResource CardBackgroundBrush}"
+                    BorderBrush="{DynamicResource BorderStrongBrush}"
                     BorderThickness="1"
                     CornerRadius="7"
                     Padding="7"
                     IsHitTestVisible="False"
                     SnapsToDevicePixels="True">
-                <Border.Effect>
-                    <DropShadowEffect BlurRadius="18" ShadowDepth="4" Direction="270" Opacity="0.5" Color="#000000" />
-                </Border.Effect>
                 <StackPanel>
                     <Border x:Name="MagnifierZoomFrame"
                             HorizontalAlignment="Center"
@@ -812,13 +830,13 @@
                                     Visibility="Collapsed"
                                     HorizontalAlignment="Center"
                                     VerticalAlignment="Center"
-                                    Background="#E612B7F5"
+                                    Background="{DynamicResource SuccessBrush}"
                                     CornerRadius="5"
                                     Padding="10,4"
                                     IsHitTestVisible="False">
                                 <TextBlock x:Name="MagnifierCopiedText"
                                            Text="已复制"
-                                           Foreground="#FFFFFFFF"
+                                           Foreground="{DynamicResource AccentOnFillBrush}"
                                            FontSize="12.5"
                                            FontWeight="SemiBold"
                                            FontFamily="Segoe UI, Microsoft YaHei UI" />
@@ -833,13 +851,13 @@
                                    Foreground="{DynamicResource TextPrimaryBrush}"
                                    FontSize="11.5"
                                    FontWeight="SemiBold"
-                                   FontFamily="Segoe UI, Microsoft YaHei UI" />
+                                   FontFamily="{DynamicResource MonoFontFamily}" />
                         <TextBlock x:Name="MagnifierCoordsText"
                                    HorizontalAlignment="Right"
                                    Text="(0, 0)"
                                    Foreground="{DynamicResource TextSecondaryBrush}"
                                    FontSize="11"
-                                   FontFamily="Segoe UI, Microsoft YaHei UI" />
+                                   FontFamily="{DynamicResource MonoFontFamily}" />
                     </Grid>
 
                     <StackPanel Orientation="Horizontal" Margin="4,6,4,0">
@@ -859,14 +877,14 @@
                                    Foreground="{DynamicResource TextPrimaryBrush}"
                                    FontSize="11.5"
                                    FontWeight="SemiBold"
-                                   FontFamily="Segoe UI, Microsoft YaHei UI" />
+                                   FontFamily="{DynamicResource MonoFontFamily}" />
                         <TextBlock x:Name="MagnifierRgbText"
                                    Margin="6,0,0,0"
                                    VerticalAlignment="Center"
                                    Text="0, 0, 0"
                                    Foreground="{DynamicResource TextTertiaryBrush}"
                                    FontSize="11"
-                                   FontFamily="Segoe UI, Microsoft YaHei UI" />
+                                   FontFamily="{DynamicResource MonoFontFamily}" />
                     </StackPanel>
 
                     <TextBlock x:Name="MagnifierHintText"
@@ -892,15 +910,16 @@
                      FontFamily="Microsoft YaHei UI"
                      FontWeight="SemiBold"
                      FontStyle="Normal"
-                     Foreground="#FFFF3B30"
-                     CaretBrush="#FFFF3B30"
-                     SelectionBrush="#9912B7F5"
+                     Foreground="{DynamicResource TextPrimaryBrush}"
+                     CaretBrush="{DynamicResource TextPrimaryBrush}"
+                     SelectionBrush="{DynamicResource AccentBrush}"
                      SelectionOpacity="0.5"
                      FocusVisualStyle="{x:Null}"
                      HorizontalScrollBarVisibility="Hidden"
                      VerticalScrollBarVisibility="Hidden"
                      HorizontalContentAlignment="Left"
-                     VerticalContentAlignment="Top" />
+                     VerticalContentAlignment="Top"
+                     SnapsToDevicePixels="True" />
 
             <!-- 行内文字编辑交互外框：顶部 SizeAll 抓手条 + 四边移动边框 + 四角连续缩放手柄；中部留空不挡输入框 -->
             <!-- 置于 InlineTextBox 之上、ToolbarCard/OptionsCard/FontSizePopupCard 之下：工具条永远可点，不误提交 -->
@@ -909,7 +928,7 @@
                   Background="{x:Null}"
                   SnapsToDevicePixels="True">
                 <Border x:Name="TextEditOutline"
-                        BorderBrush="#FF12B7F5"
+                        BorderBrush="{DynamicResource AccentBrush}"
                         BorderThickness="1"
                         CornerRadius="2"
                         IsHitTestVisible="False"
@@ -919,7 +938,7 @@
                         Margin="0,-15,0,0"
                         VerticalAlignment="Top"
                         HorizontalAlignment="Stretch"
-                        Background="#F212B7F5"
+                        Background="{DynamicResource AccentBrush}"
                         CornerRadius="3"
                         Cursor="SizeAll"
                         ToolTip="按住拖动移动文字"
@@ -929,9 +948,9 @@
                                 HorizontalAlignment="Center"
                                 VerticalAlignment="Center"
                                 IsHitTestVisible="False">
-                        <Ellipse Width="3" Height="3" Margin="1.5,0" Fill="#FFFFFFFF" />
-                        <Ellipse Width="3" Height="3" Margin="1.5,0" Fill="#FFFFFFFF" />
-                        <Ellipse Width="3" Height="3" Margin="1.5,0" Fill="#FFFFFFFF" />
+                        <Ellipse Width="3" Height="3" Margin="1.5,0" Fill="{DynamicResource AccentOnFillBrush}" />
+                        <Ellipse Width="3" Height="3" Margin="1.5,0" Fill="{DynamicResource AccentOnFillBrush}" />
+                        <Ellipse Width="3" Height="3" Margin="1.5,0" Fill="{DynamicResource AccentOnFillBrush}" />
                     </StackPanel>
                 </Border>
                 <!-- 四边细边框抓手（SizeAll）：不遮挡中部文字输入与光标定位 -->
@@ -956,14 +975,14 @@
                         VerticalAlignment="Bottom"
                         Background="Transparent"
                         Cursor="SizeAll" />
-                <!-- 四角缩放手柄：8x8 DIP 白底 #12B7F5 描边，DECLARED AFTER grips 保证顶点可点 -->
+                <!-- 四角缩放手柄：8x8 DIP 白底 Accent 描边，DECLARED AFTER grips 保证顶点可点 -->
                 <Border x:Name="TextEditCornerNW"
                         Width="8" Height="8"
                         Margin="-4,-4,0,0"
                         HorizontalAlignment="Left"
                         VerticalAlignment="Top"
-                        Background="#FFFFFFFF"
-                        BorderBrush="#FF12B7F5"
+                        Background="{DynamicResource AccentOnFillBrush}"
+                        BorderBrush="{DynamicResource AccentBrush}"
                         BorderThickness="1.5"
                         Cursor="SizeNWSE"
                         SnapsToDevicePixels="True"
@@ -973,8 +992,8 @@
                         Margin="0,-4,-4,0"
                         HorizontalAlignment="Right"
                         VerticalAlignment="Top"
-                        Background="#FFFFFFFF"
-                        BorderBrush="#FF12B7F5"
+                        Background="{DynamicResource AccentOnFillBrush}"
+                        BorderBrush="{DynamicResource AccentBrush}"
                         BorderThickness="1.5"
                         Cursor="SizeNESW"
                         SnapsToDevicePixels="True"
@@ -984,8 +1003,8 @@
                         Margin="-4,0,0,-4"
                         HorizontalAlignment="Left"
                         VerticalAlignment="Bottom"
-                        Background="#FFFFFFFF"
-                        BorderBrush="#FF12B7F5"
+                        Background="{DynamicResource AccentOnFillBrush}"
+                        BorderBrush="{DynamicResource AccentBrush}"
                         BorderThickness="1.5"
                         Cursor="SizeNESW"
                         SnapsToDevicePixels="True"
@@ -995,8 +1014,8 @@
                         Margin="0,0,-4,-4"
                         HorizontalAlignment="Right"
                         VerticalAlignment="Bottom"
-                        Background="#FFFFFFFF"
-                        BorderBrush="#FF12B7F5"
+                        Background="{DynamicResource AccentOnFillBrush}"
+                        BorderBrush="{DynamicResource AccentBrush}"
                         BorderThickness="1.5"
                         Cursor="SizeNWSE"
                         SnapsToDevicePixels="True"
@@ -1009,12 +1028,12 @@
                     Background="{DynamicResource CardBackgroundBrush}"
                     BorderBrush="{DynamicResource CardBorderBrush}"
                     BorderThickness="1"
-                    CornerRadius="6"
+                    CornerRadius="9"
                     Padding="6,5"
                     Cursor="Arrow"
                     SnapsToDevicePixels="True">
                 <Border.Effect>
-                    <DropShadowEffect BlurRadius="16" ShadowDepth="4" Direction="270" Opacity="0.42" Color="#000000" />
+                    <DropShadowEffect BlurRadius="10" ShadowDepth="2" Direction="270" Opacity="0.20" Color="#000000" RenderingBias="Performance" />
                 </Border.Effect>
                 <StackPanel x:Name="ToolbarPanel"
                             Orientation="Horizontal"
@@ -1027,12 +1046,12 @@
                     Background="{DynamicResource CardBackgroundBrush}"
                     BorderBrush="{DynamicResource CardBorderBrush}"
                     BorderThickness="1"
-                    CornerRadius="6"
+                    CornerRadius="9"
                     Padding="6,4"
                     Cursor="Arrow"
                     SnapsToDevicePixels="True">
                 <Border.Effect>
-                    <DropShadowEffect BlurRadius="14" ShadowDepth="3" Direction="270" Opacity="0.42" Color="#000000" />
+                    <DropShadowEffect BlurRadius="10" ShadowDepth="2" Direction="270" Opacity="0.20" Color="#000000" RenderingBias="Performance" />
                 </Border.Effect>
                 <StackPanel x:Name="OptionsPanel"
                             Orientation="Horizontal"
@@ -1089,7 +1108,7 @@
                                Text="12 px"
                                Foreground="{DynamicResource TextSecondaryBrush}"
                                FontSize="11"
-                               FontFamily="Segoe UI, Microsoft YaHei UI"
+                               FontFamily="{DynamicResource MonoFontFamily}"
                                MinWidth="32"
                                TextAlignment="Right"
                                VerticalAlignment="Center"
@@ -1108,7 +1127,7 @@
                     Cursor="Arrow"
                     SnapsToDevicePixels="True">
                 <Border.Effect>
-                    <DropShadowEffect BlurRadius="18" ShadowDepth="4" Direction="270" Opacity="0.55" Color="#000000" />
+                    <DropShadowEffect BlurRadius="10" ShadowDepth="2" Direction="270" Opacity="0.22" Color="#000000" RenderingBias="Performance" />
                 </Border.Effect>
                 <StackPanel x:Name="FontSizePopupPanel"
                             Orientation="Vertical"
@@ -1119,21 +1138,18 @@
             <Border x:Name="TextEditSizeCapsule"
                     Visibility="Collapsed"
                     Background="{DynamicResource CardBackgroundBrush}"
-                    BorderBrush="{DynamicResource CardBorderBrush}"
+                    BorderBrush="{DynamicResource BorderStrongBrush}"
                     BorderThickness="1"
                     CornerRadius="4"
                     Padding="8,3"
                     IsHitTestVisible="False"
                     SnapsToDevicePixels="True">
-                <Border.Effect>
-                    <DropShadowEffect BlurRadius="10" ShadowDepth="2" Direction="270" Opacity="0.32" Color="#000000" />
-                </Border.Effect>
                 <TextBlock x:Name="TextEditSizeCapsuleText"
                            Text="28 px"
                            Foreground="{DynamicResource TextPrimaryBrush}"
                            FontSize="11.5"
                            FontWeight="SemiBold"
-                           FontFamily="Segoe UI, Microsoft YaHei UI" />
+                           FontFamily="{DynamicResource MonoFontFamily}" />
             </Border>
 
             <!-- P2 自由选区形状切换胶囊：仅普通截图未确立选区时显示，底部居中；确立后隐藏以免干扰标注 -->
@@ -1147,14 +1163,16 @@
                     Cursor="Arrow"
                     SnapsToDevicePixels="True">
                 <Border.Effect>
-                    <DropShadowEffect BlurRadius="12" ShadowDepth="2" Direction="270" Opacity="0.34" Color="#000000" />
+                    <DropShadowEffect BlurRadius="10" ShadowDepth="2" Direction="270" Opacity="0.20" Color="#000000" RenderingBias="Performance" />
                 </Border.Effect>
                 <Grid x:Name="ShapeModeCapsuleGrid">
                     <Border x:Name="ShapeModeActiveIndicator"
                             HorizontalAlignment="Left"
                             VerticalAlignment="Stretch"
-                            CornerRadius="9"
-                            Background="{DynamicResource AccentBrush}"
+                            CornerRadius="6"
+                            Background="{DynamicResource AccentSubtleBrush}"
+                            BorderBrush="{DynamicResource AccentBorderBrush}"
+                            BorderThickness="1"
                             IsHitTestVisible="False"
                             Visibility="Collapsed">
                         <Border.RenderTransform>
